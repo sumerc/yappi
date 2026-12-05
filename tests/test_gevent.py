@@ -151,13 +151,18 @@ class TestAPI(GeventTest):
             len(tstats), 2, "Incorrect number of contexts captured"
         )
 
-        # First stat should be of threadA since it is sorted by ttot
-        statsA = tstats[0]
+        # Look the stats up by thread id: the main thread can use more CPU
+        # than threadA (e.g. while gevent creates its hub), so the ttot
+        # order is not fixed.
+        stats = {s.tid: s for s in tstats}
+        main_thread = threading.current_thread()
+        self.assertEqual(set(stats), {t.ident, main_thread.ident})
+
+        statsA = stats[t.ident]
         self.assertEqual(statsA.tid, t.ident)
         self.assertEqual(statsA.name, t.__class__.__name__)
 
-        statsMain = tstats[1]
-        main_thread = threading.current_thread()
+        statsMain = stats[main_thread.ident]
         self.assertEqual(statsMain.tid, main_thread.ident)
         self.assertEqual(statsMain.name, main_thread.__class__.__name__)
 
