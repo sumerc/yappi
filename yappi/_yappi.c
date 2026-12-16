@@ -473,6 +473,7 @@ _current_context_id(PyThreadState *ts)
                 PyErr_Clear();
                 return 0;
             }
+            Py_DECREF(ytid);
         }
         rc = PyLong_AsVoidPtr(ytid);
         if (PyErr_Occurred()) {
