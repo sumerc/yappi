@@ -515,6 +515,7 @@ _del_pit(_pit *pit)
     if (pit->coroutines) {
         henum(pit->coroutines, _free_coro_timer, NULL);
         htdestroy(pit->coroutines);
+        pit->coroutines = NULL;
     }
 
     // free children
@@ -947,7 +948,7 @@ static long long
 _coro_exit(_pit *cp, PyFrameObject *frame)
 {
     _hitem *item;
-    long long t0;
+    long long elapsed;
 
     if (!cp->coroutines || get_rec_level((uintptr_t)cp) != 1)
         return 0;
@@ -956,15 +957,16 @@ _coro_exit(_pit *cp, PyFrameObject *frame)
     if (!item)
         return 0;  // The frame entered before profiling started.
 
-    t0 = *(long long *)item->val;
+    // Exclude the cost of destroying the index from the last frame.
+    elapsed = tickcount() - *(long long *)item->val;
     yfree((void *)item->val);
     hfree(cp->coroutines, item);
-    // Release the peak allocation once the last frame has returned.
-    if (!hcount(cp->coroutines)) {
+    // Reuse small tables for sequential calls, but release peak allocations.
+    if (!hcount(cp->coroutines) && cp->coroutines->logsize > HT_CORO_SIZE) {
         htdestroy(cp->coroutines);
         cp->coroutines = NULL;
     }
-    return tickcount() - t0;
+    return elapsed;
 }
 
 static void

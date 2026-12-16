@@ -58,7 +58,7 @@ contexts (global htab)
                           ├── ttotal   — total time including children
                           ├── tsubtotal — self time (excluding children)
                           ├── children — linked list of _pit_children_info (callee timing per caller-callee pair)
-                          └── coroutines — linked list of _coro (active coroutine frames + start tick)
+                          └── coroutines — hash table mapping each frame to its first tick
 ```
 
 ### Contexts
@@ -68,7 +68,7 @@ A *context* maps to a thread by default. Context identity is stored as `_yappi_t
 An optional `tag_callback` returns an integer per call event. Stats are bucketed per `(context, tag)`, allowing you to segregate profiling data (e.g. by request, task type, etc.) without separate profiling sessions.
 
 ### Coroutines
-Each `_pit` (function) holds a linked list of `_coro` entries — one per concurrently suspended coroutine frame. When a coroutine is suspended (`FRAME_SUSPENDED`), its elapsed time is accumulated into the `_coro` entry without closing the `_pit`. On resumption, timing continues from where it left off. This correctly handles multiple concurrent coroutines calling the same function.
+For wall-clock profiling, each `_pit` indexes nonrecursive coroutine calls by frame address. The index belongs to one function, tag and context. A suspension keeps the original start tick. The final return includes time spent waiting and removes the entry. When the last frame returns, Yappi keeps a minimum-size table for reuse and releases larger tables. Clearing stats releases all tables.
 
 ### Stat collection (Python layer)
 `get_func_stats()` / `get_thread_stats()` enumerate the C-side hash tables and materialize them as Python objects:

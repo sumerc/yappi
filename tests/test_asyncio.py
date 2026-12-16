@@ -21,32 +21,35 @@ async def async_sleep(sec):
 class SingleThreadTests(YappiUnitTestCase):
 
     def test_concurrent_coroutine_wall_time(self):
-        async def worker():
+        # For timings, see tests/manual/_test_coroutine_performance.py.
+        async def worker(gate):
+            await gate.wait()
             await asyncio.sleep(0)
             await asyncio.sleep(0)
 
         async def batch():
-            gate = asyncio.Event()
+            early = asyncio.Event()
+            late = asyncio.Event()
+            first = [asyncio.create_task(worker(early)) for _ in range(32)]
+            pending = [asyncio.create_task(worker(late)) for _ in range(32)]
+            await asyncio.sleep(0)
+            early.set()
+            await asyncio.gather(*first)
 
-            async def waiting():
-                await gate.wait()
-                await worker()
-
-            tasks = [asyncio.create_task(waiting()) for _ in range(128)]
-            await asyncio.sleep(0)  # All tasks have reached the gate.
+            # Grow the index after some frames returned and others stayed live.
+            pending.extend(asyncio.create_task(worker(late)) for _ in range(128))
+            await asyncio.sleep(0)
             await asyncio.sleep(0.02)
-            gate.set()
-            await asyncio.gather(*tasks)
+            late.set()
+            await asyncio.gather(*pending)
 
         yappi.set_clock_type("wall")
         with yappi.run():
             asyncio.get_event_loop().run_until_complete(batch())
-        stats = yappi.get_func_stats()
-        waiting = find_stat_by_name(stats, 'waiting')
-        self.assertEqual(waiting.ncall, 128)
-        self.assertEqual(waiting.nactualcall, 128)
-        self.assertGreaterEqual(waiting.ttot, 128 * 0.015)
-        self.assertEqual(find_stat_by_name(stats, 'worker').ncall, 128)
+        stat = find_stat_by_name(yappi.get_func_stats(), 'worker')
+        self.assertEqual(stat.ncall, 192)
+        self.assertEqual(stat.nactualcall, 192)
+        self.assertGreaterEqual(stat.ttot, 160 * 0.015)
 
     def test_suspended_frames_released_on_clear(self):
         async def worker():
