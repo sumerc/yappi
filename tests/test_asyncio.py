@@ -20,6 +20,54 @@ async def async_sleep(sec):
 
 class SingleThreadTests(YappiUnitTestCase):
 
+    def test_concurrent_coroutine_wall_time(self):
+        async def worker():
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+        async def batch():
+            gate = asyncio.Event()
+
+            async def waiting():
+                await gate.wait()
+                await worker()
+
+            tasks = [asyncio.create_task(waiting()) for _ in range(128)]
+            await asyncio.sleep(0)  # All tasks have reached the gate.
+            await asyncio.sleep(0.02)
+            gate.set()
+            await asyncio.gather(*tasks)
+
+        yappi.set_clock_type("wall")
+        with yappi.run():
+            asyncio.get_event_loop().run_until_complete(batch())
+        stats = yappi.get_func_stats()
+        waiting = find_stat_by_name(stats, 'waiting')
+        self.assertEqual(waiting.ncall, 128)
+        self.assertEqual(waiting.nactualcall, 128)
+        self.assertGreaterEqual(waiting.ttot, 128 * 0.015)
+        self.assertEqual(find_stat_by_name(stats, 'worker').ncall, 128)
+
+    def test_suspended_frames_released_on_clear(self):
+        async def worker():
+            await asyncio.sleep(0)
+
+        yappi.set_clock_type("wall")
+        with yappi.run():
+            pass
+        yappi.clear_stats()
+        baseline = yappi.get_mem_usage()
+        pending = [worker() for _ in range(128)]
+        try:
+            with yappi.run():
+                for coro in pending:
+                    coro.send(None)
+            yappi.clear_stats()
+            self.assertEqual(yappi.get_mem_usage(), baseline)
+        finally:
+            for coro in pending:
+                coro.close()
+
     def test_issue58(self):
 
         async def mt(d):
