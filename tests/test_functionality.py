@@ -421,6 +421,29 @@ class BasicUsage(utils.YappiUnitTestCase):
         fsa = utils.find_stat_by_name(stats, 'a')
         self.assertEqual(fsa.ncall, 1)
 
+    def test_profile_releases_frame_code(self):
+        import types
+        import weakref
+
+        def target():
+            pass
+
+        # A fresh code object has no owner in this test's constants.
+        fn = types.FunctionType(target.__code__.replace(), globals())
+        code_ref = weakref.ref(fn.__code__)
+        with yappi.run():
+            fn()  # Create the function stat, which owns one reference.
+            before = sys.getrefcount(fn.__code__)
+            for _ in range(100):
+                fn()
+            after = sys.getrefcount(fn.__code__)
+
+        del fn
+        self.assertIsNotNone(code_ref())
+        yappi.clear_stats()
+        self.assertEqual(after, before)
+        self.assertIsNone(code_ref())
+
     def test_clear_stats_does_not_leak_pit_name_refs(self):
         # https://github.com/sumerc/yappi/issues/220
         # _del_pit() must release pit->name / pit->modname. We profile a code

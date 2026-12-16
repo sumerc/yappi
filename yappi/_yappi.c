@@ -199,11 +199,13 @@ static int _pitenumdel(_hitem *item, void *arg);
 
 // funcs
 
+// Return a new reference on every supported Python version.
 static PyCodeObject *
 FRAME2CODE(PyFrameObject *frame) {
-#if PY_VERSION_HEX >= 0x030A0000 // Python 3.10+
+#if PY_VERSION_HEX >= 0x03090000 // Python 3.9+
     return PyFrame_GetCode(frame);
 #else
+    Py_INCREF(frame->f_code);
     return frame->f_code;
 #endif
 }
@@ -248,9 +250,10 @@ IS_SUSPENDED(PyFrameObject *frame) {
 
 int IS_ASYNC(PyFrameObject *frame)
 {
-    return FRAME2CODE(frame)->co_flags & CO_COROUTINE ||
-        FRAME2CODE(frame)->co_flags & CO_ITERABLE_COROUTINE ||
-        FRAME2CODE(frame)->co_flags & CO_ASYNC_GENERATOR;
+    PyCodeObject *code = FRAME2CODE(frame);
+    int co_flags = code->co_flags;
+    Py_DECREF(code);
+    return (co_flags & (CO_COROUTINE | CO_ITERABLE_COROUTINE | CO_ASYNC_GENERATOR)) != 0;
 }
 
 static PyObject *
@@ -691,21 +694,21 @@ _code2pit(PyFrameObject *fobj, uintptr_t current_tag)
     cobj = FRAME2CODE(fobj);
     it = hfind(pits, (uintptr_t)cobj);
     if (it) {
+        Py_DECREF(cobj);
         return ((_pit *)it->val);
     }
 
     pit = _create_pit();
-    if (!pit)
+    if (!pit || !hadd(pits, (uintptr_t)cobj, (uintptr_t)pit)) {
+        Py_DECREF(cobj);
         return NULL;
-    if (!hadd(pits, (uintptr_t)cobj, (uintptr_t)pit))
-        return NULL;
+    }
 
     pit->name = NULL;
     Py_INCREF(cobj->co_filename);
     pit->modname = cobj->co_filename;
     pit->lineno = cobj->co_firstlineno;
-    pit->fn_descriptor = (PyObject *)cobj;
-    Py_INCREF(cobj);
+    pit->fn_descriptor = (PyObject *)cobj;  // Transfer ownership to _del_pit.
 
     if (cobj->co_argcount) {
         // There has been a lot going on with `co_varnames`, but finally in 
