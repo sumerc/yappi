@@ -444,6 +444,25 @@ class BasicUsage(utils.YappiUnitTestCase):
         self.assertEqual(after, before)
         self.assertIsNone(code_ref())
 
+    def test_reading_stats_does_not_retain_code(self):
+        import types
+        import weakref
+
+        def target():
+            pass
+
+        fn = types.FunctionType(target.__code__.replace(co_name='temporary'), globals())
+        code_ref = weakref.ref(fn.__code__)
+        with yappi.run():
+            fn()
+        stat = utils.find_stat_by_name(yappi.get_func_stats(), 'temporary')
+        yappi.clear_stats()
+        self.assertTrue(yappi.func_matches(stat, [fn]))
+        self.assertTrue(yappi.module_matches(stat, [sys.modules[__name__]]))
+        del fn
+        self.assertIsNone(code_ref())
+        self.assertFalse(yappi.func_matches(stat, [target]))
+
     def test_clear_stats_does_not_leak_pit_name_refs(self):
         # https://github.com/sumerc/yappi/issues/220
         # _del_pit() must release pit->name / pit->modname. We profile a code
