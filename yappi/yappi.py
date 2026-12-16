@@ -189,13 +189,18 @@ def module_matches(stat, modules):
         raise YappiError("Argument 'modules' cannot be empty.")
 
     descriptor = _descriptor_map(stat.builtin).get(stat.full_name)
-    if descriptor is None:
+    if descriptor is None and stat.builtin:
         return False
 
     modules = set(modules)
     for module in modules:
         if not isinstance(module, types.ModuleType):
             raise YappiError(f"Non-module item in 'modules'. ({module})")
+    # A Python stat can outlive its code object. Its filename still identifies
+    # the module, even after the weak reference expires.
+    if descriptor is None:
+        # A stripped basename could resolve to a different file in the cwd.
+        return os.path.isabs(stat.module) and inspect.getmodule(None, stat.module) in modules
     return inspect.getmodule(descriptor) in modules
 
 
