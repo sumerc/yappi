@@ -147,24 +147,13 @@ class TestAPI(GeventTest):
 
         tstats = yappi.get_thread_stats()
 
-        self.assertEqual(
-            len(tstats), 2, "Incorrect number of contexts captured"
-        )
-
-        # Look the stats up by thread id: the main thread can use more CPU
-        # than threadA (e.g. while gevent creates its hub), so the ttot
-        # order is not fixed.
-        stats = {s.tid: s for s in tstats}
+        # Either thread can use more CPU and appear first.
         main_thread = threading.current_thread()
-        self.assertEqual(set(stats), {t.ident, main_thread.ident})
-
-        statsA = stats[t.ident]
-        self.assertEqual(statsA.tid, t.ident)
-        self.assertEqual(statsA.name, t.__class__.__name__)
-
-        statsMain = stats[main_thread.ident]
-        self.assertEqual(statsMain.tid, main_thread.ident)
-        self.assertEqual(statsMain.name, main_thread.__class__.__name__)
+        self.assertCountEqual(
+            [(stat.tid, stat.name) for stat in tstats],
+            [(t.ident, t.__class__.__name__),
+             (main_thread.ident, main_thread.__class__.__name__)],
+        )
 
 
 class SingleThreadTests(GeventTest):

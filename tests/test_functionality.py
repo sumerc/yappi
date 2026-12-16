@@ -1580,38 +1580,31 @@ class MultithreadedScenarios(utils.YappiUnitTestCase):
     def test_issue19_context_id_refleak(self):
         import ctypes
 
-        py_thread_state_get_dict = ctypes.pythonapi.PyThreadState_GetDict
-        py_thread_state_get_dict.argtypes = []
-        py_thread_state_get_dict.restype = ctypes.c_void_p
-
-        refcount_diffs = []
+        # PyThreadState_GetDict returns a borrowed reference.
+        get_dict = ctypes.pythonapi['PyThreadState_GetDict']
+        get_dict.argtypes = []
+        get_dict.restype = ctypes.c_void_p
+        thread_ids = []
 
         def worker():
-            ptr = ctypes.c_void_p(py_thread_state_get_dict())
-            if not ptr.value:
-                return
-            d = ctypes.py_object.from_address(ctypes.addressof(ptr)).value
-            tid = d.get('_yappi_tid')
-            if tid is not None and tid > 256:
-                control_dict = {'_yappi_tid': int(str(tid))}
-                control_tid = control_dict.get('_yappi_tid')
-                refcount_diffs.append(
-                    sys.getrefcount(tid) - sys.getrefcount(control_tid)
-                )
+            state = ctypes.cast(get_dict(), ctypes.py_object).value
+            thread_ids.append(state['_yappi_tid'])
 
-        yappi.start()
-        try:
-            for _ in range(270):
-                t = threading.Thread(target=worker)
-                t.start()
-                t.join()
-        finally:
-            yappi.stop()
+        with yappi.run():
+            # Cached integers hide leaks. CPython 3.15 caches through 1024.
+            for _ in range(2048):
+                thread = threading.Thread(target=worker)
+                thread.start()
+                thread.join()
+                tid = thread_ids.pop()
+                control = int(str(tid))
+                if tid is not control:
+                    break
+            else:
+                self.fail("No uncached thread ID was observed")
 
-        self.assertGreater(len(refcount_diffs), 0)
-        self.assertTrue(
-            all(diff == 0 for diff in refcount_diffs), refcount_diffs
-        )
+        # After thread exit, only our local reference should remain.
+        self.assertEqual(sys.getrefcount(tid), sys.getrefcount(control))
 
 
 class NonRecursiveFunctions(utils.YappiUnitTestCase):
