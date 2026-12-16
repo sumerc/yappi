@@ -1587,8 +1587,10 @@ class MultithreadedScenarios(utils.YappiUnitTestCase):
         thread_ids = []
 
         def worker():
-            state = ctypes.cast(get_dict(), ctypes.py_object).value
-            thread_ids.append(state['_yappi_tid'])
+            ptr = get_dict()
+            if ptr:
+                state = ctypes.cast(ptr, ctypes.py_object).value
+                thread_ids.append(state.get('_yappi_tid'))
 
         with yappi.run():
             # Cached integers hide leaks. CPython 3.15 caches through 1024.
@@ -1596,7 +1598,9 @@ class MultithreadedScenarios(utils.YappiUnitTestCase):
                 thread = threading.Thread(target=worker)
                 thread.start()
                 thread.join()
+                self.assertTrue(thread_ids, "Missing thread state dictionary")
                 tid = thread_ids.pop()
+                self.assertIsNotNone(tid, "Missing _yappi_tid in thread state")
                 control = int(str(tid))
                 if tid is not control:
                     break
