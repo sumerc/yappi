@@ -275,6 +275,161 @@ class BasicUsage(utils.YappiUnitTestCase):
         duration = yappi.get_clock_time() - t0
         self.assertTrue(0.05 < duration < 0.3)
 
+    def test_cpu_clock_blocking_and_micro_sleep_accuracy(self):
+        import select
+        import subprocess
+
+        def sleeper():
+            time.sleep(0.08)
+
+        def micro_sleeps():
+            # 10 us timeout (< 20 us PY threshold, > 1 us C_RETURN threshold).
+            # Stay below HYBRID_MAX_FAST_READS / 2 (128) so periodic resync
+            # cannot mask a broken C_RETURN threshold.
+            for _ in range(100):
+                select.select([], [], [], 0.00001)
+
+        def helper(x):
+            return x + 1
+
+        def fast_path_calls():
+            # > 256 calls exercising the fast path and periodic sync without
+            # calling yappi.get_clock_time() inside the loop.
+            t0 = time.thread_time()
+            s = 0
+            while (time.thread_time() - t0) < 0.05:
+                for i in range(2000):
+                    s += helper(i)
+            return time.thread_time() - t0
+
+        def after_sleep_cpu():
+            # Independent clock so a stalled yappi clock cannot hide itself.
+            t0 = time.thread_time()
+            s = 0
+            while (time.thread_time() - t0) < 0.05:
+                for i in range(1000):
+                    s += i
+            return time.thread_time() - t0
+
+        yappi.set_clock_type("cpu")
+        t_prev = yappi.get_clock_time()
+        c_start = time.thread_time()
+        yappi.start(builtins=False, profile_threads=True)
+        sleeper()
+        micro_wall = 0.0
+        if os.name == "posix":
+            w0 = time.monotonic()
+            micro_sleeps()
+            micro_wall = time.monotonic() - w0
+        real_after_cpu = after_sleep_cpu()
+        real_fast_cpu = fast_path_calls()
+        yappi.stop()
+        real_total_cpu = time.thread_time() - c_start
+        t_after = yappi.get_clock_time()
+        self.assertGreaterEqual(t_after, t_prev)
+        self.assertAlmostEqual(
+            t_after - t_prev, real_total_cpu, delta=max(0.05, real_total_cpu * 0.25)
+        )
+
+        stats = yappi.get_func_stats()
+        fs_sleep = utils.find_stat_by_name(stats, "sleeper")
+        fs_after = utils.find_stat_by_name(stats, "after_sleep_cpu")
+        fs_fast = utils.find_stat_by_name(stats, "fast_path_calls")
+        self.assertIsNotNone(fs_sleep)
+        self.assertIsNotNone(fs_after)
+        self.assertIsNotNone(fs_fast)
+        self.assertLess(fs_sleep.ttot, 0.03)
+        self.assertAlmostEqual(
+            fs_after.ttot, real_after_cpu, delta=max(0.02, real_after_cpu * 0.3)
+        )
+        self.assertAlmostEqual(
+            fs_fast.ttot, real_fast_cpu, delta=max(0.02, real_fast_cpu * 0.3)
+        )
+
+        if os.name == "posix":
+            fs_micro = utils.find_stat_by_name(stats, "micro_sleeps")
+            self.assertIsNotNone(fs_micro)
+            self.assertLess(fs_micro.ttot, micro_wall * 0.5)
+
+            # Verify a tag callback that blocks briefly (< 20 us PY threshold)
+            # triggers a post-callback CPU sync. Stay below HYBRID_MAX_FAST_READS
+            # so periodic resync cannot mask a missing post-callback sync.
+            yappi.clear_stats()
+
+            def blocking_tag_cbk():
+                select.select([], [], [], 0.00001)
+                return 1
+
+            def tagged_work():
+                s = 0
+                for i in range(100):
+                    s += helper(i)
+                return s
+
+            yappi.set_clock_type("cpu")
+            yappi.set_tag_callback(blocking_tag_cbk)
+            try:
+                w0 = time.monotonic()
+                yappi.start(builtins=False, profile_threads=True)
+                tagged_work()
+                yappi.stop()
+                tag_wall = time.monotonic() - w0
+            finally:
+                yappi.set_tag_callback(None)
+
+            tag_stats = yappi.get_func_stats()
+            fs_tagged = utils.find_stat_by_name(tag_stats, "tagged_work")
+            self.assertIsNotNone(fs_tagged)
+            self.assertLess(fs_tagged.ttot, tag_wall * 0.5)
+
+        if hasattr(os, "fork"):
+            # Verify child process resets thread-local CPU clock after os.fork()
+            # (both direct get_clock_time() and profiled fast-path calls) in an
+            # isolated single-threaded subprocess.
+            fork_script = (
+                "import os, time, yappi\n"
+                "def leaf(x): return x + 1\n"
+                "def child_work():\n"
+                "    t0 = time.thread_time()\n"
+                "    s = 0\n"
+                "    while time.thread_time() - t0 < 0.02:\n"
+                "        for i in range(1000): s += leaf(i)\n"
+                "    return time.thread_time() - t0\n"
+                "yappi.set_clock_type('cpu')\n"
+                "t0 = time.thread_time()\n"
+                "while time.thread_time() - t0 < 0.08:\n"
+                "    pass\n"
+                "parent_t = yappi.get_clock_time()\n"
+                "r, w = os.pipe()\n"
+                "pid = os.fork()\n"
+                "if pid == 0:\n"
+                "    os.close(r)\n"
+                "    yappi.start(builtins=False, profile_threads=True)\n"
+                "    real_c = child_work()\n"
+                "    yappi.stop()\n"
+                "    fs = [s for s in yappi.get_func_stats() if s.name == 'child_work'][0]\n"
+                "    c_now = yappi.get_clock_time()\n"
+                "    c_real = time.thread_time()\n"
+                "    os.write(w, f'{c_now:.6f},{c_real:.6f},{fs.ttot:.6f},{real_c:.6f}'.encode())\n"
+                "    os.close(w)\n"
+                "    os._exit(0)\n"
+                "os.close(w)\n"
+                "data = os.read(r, 128).decode()\n"
+                "os.close(r)\n"
+                "_, status = os.waitpid(pid, 0)\n"
+                "assert status == 0, status\n"
+                "c_now, c_real, f_ttot, real_c = map(float, data.split(','))\n"
+                "assert abs(f_ttot - real_c) < max(0.02, real_c * 0.35), (f_ttot, real_c)\n"
+                "assert c_now < parent_t, (c_now, parent_t)\n"
+                "assert abs(c_now - c_real) < 0.02, (c_now, c_real)\n"
+            )
+            res = subprocess.run(
+                [sys.executable, "-c", fork_script],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_profile_decorator(self):
 
         def aggregate(func, stats):
