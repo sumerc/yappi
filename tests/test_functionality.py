@@ -421,6 +421,120 @@ class BasicUsage(utils.YappiUnitTestCase):
         fsa = utils.find_stat_by_name(stats, 'a')
         self.assertEqual(fsa.ncall, 1)
 
+    def test_profile_releases_frame_code(self):
+        import types
+        import weakref
+
+        def target():
+            pass
+
+        # A fresh code object has no owner in this test's constants.
+        fn = types.FunctionType(target.__code__.replace(), globals())
+        code_ref = weakref.ref(fn.__code__)
+        with yappi.run():
+            fn()  # Create the function stat, which owns one reference.
+            before = sys.getrefcount(fn.__code__)
+            for _ in range(100):
+                fn()
+            after = sys.getrefcount(fn.__code__)
+
+        del fn
+        self.assertIsNotNone(code_ref())
+        yappi.clear_stats()
+        self.assertEqual(after, before)
+        self.assertIsNone(code_ref())
+
+    def test_reading_stats_does_not_retain_code(self):
+        import types
+        import weakref
+
+        def target():
+            pass
+
+        fn = types.FunctionType(target.__code__.replace(co_name='temporary'), globals())
+        code_ref = weakref.ref(fn.__code__)
+        with yappi.run():
+            fn()
+        stat = utils.find_stat_by_name(yappi.get_func_stats(), 'temporary')
+        yappi.clear_stats()
+        self.assertTrue(yappi.func_matches(stat, [fn]))
+        self.assertTrue(yappi.module_matches(stat, [sys.modules[__name__]]))
+        del fn
+        self.assertIsNone(code_ref())
+        self.assertNotIn(stat.full_name, yappi._code_objects)
+        self.assertTrue(yappi.module_matches(stat, [sys.modules[__name__]]))
+        self.assertFalse(yappi.module_matches(stat, [yappi, sys]))
+
+    def test_module_matches_does_not_guess_stripped_paths(self):
+        import types
+        from unittest.mock import patch
+
+        def target():
+            pass
+
+        other = os.path.join(os.path.dirname(__file__), 'other', os.path.basename(__file__))
+        fn = types.FunctionType(target.__code__.replace(co_filename=other), globals())
+        with yappi.run():
+            fn()
+        stat = utils.find_stat_by_name(yappi.get_func_stats(), 'target')
+        stat.strip_dirs()
+        with patch('os.getcwd', return_value=os.path.dirname(__file__)):
+            self.assertFalse(yappi.module_matches(stat, [sys.modules[__name__]]))
+
+    def test_clear_stats_releases_argument_names(self):
+        def target(unique_argument):
+            pass
+
+        # 3.11 builds a fresh tuple. Later versions can reuse the same tuple.
+        # Check both the shared argument name and the tuple that contains it.
+        names = target.__code__.co_varnames
+
+        def cycle():
+            with yappi.run():
+                target(1)
+            yappi.clear_stats()
+            return sys.getrefcount(names), sys.getrefcount(names[0])
+
+        before = cycle()
+        for _ in range(10):
+            after = cycle()
+        self.assertEqual(after, before)
+
+    def test_clear_stats_does_not_leak_builtin_descriptor_refs(self):
+        # _ccode2pit() stores the new reference returned by PyObject_GetAttr().
+        # INCREF-ing it again leaks one reference per profile/clear cycle.
+        def cycle():
+            d = {}
+            with yappi.run(builtins=True):
+                d.get('x')
+            yappi.clear_stats()
+            return sys.getrefcount(dict.get)
+
+        before = cycle()
+        for _ in range(10):
+            after = cycle()
+        self.assertEqual(after, before)
+
+    def test_builtin_descriptor_hidden_by_metaclass(self):
+        class HidePopitem(type):
+            def __getattribute__(cls, name):
+                if name == 'popitem':
+                    raise AttributeError(name)
+                return super().__getattribute__(name)
+
+        class HiddenDict(dict, metaclass=HidePopitem):
+            pass
+
+        data = HiddenDict(x=1)
+        with yappi.run(builtins=True):
+            data.popitem()
+
+        stats = yappi.get_func_stats()
+        stat = utils.find_stat_by_name(stats, repr(dict.popitem))
+        self.assertIsNotNone(stat)
+        self.assertTrue(yappi.func_matches(stat, [dict.popitem]))
+        yappi.clear_stats()
+
     def test_clear_stats_does_not_leak_pit_name_refs(self):
         # https://github.com/sumerc/yappi/issues/220
         # _del_pit() must release pit->name / pit->modname. We profile a code

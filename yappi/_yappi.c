@@ -199,11 +199,13 @@ static int _pitenumdel(_hitem *item, void *arg);
 
 // funcs
 
+// Return a new reference on every supported Python version.
 static PyCodeObject *
 FRAME2CODE(PyFrameObject *frame) {
-#if PY_VERSION_HEX >= 0x030A0000 // Python 3.10+
+#if PY_VERSION_HEX >= 0x03090000 // Python 3.9+
     return PyFrame_GetCode(frame);
 #else
+    Py_INCREF(frame->f_code);
     return frame->f_code;
 #endif
 }
@@ -248,9 +250,10 @@ IS_SUSPENDED(PyFrameObject *frame) {
 
 int IS_ASYNC(PyFrameObject *frame)
 {
-    return FRAME2CODE(frame)->co_flags & CO_COROUTINE ||
-        FRAME2CODE(frame)->co_flags & CO_ITERABLE_COROUTINE ||
-        FRAME2CODE(frame)->co_flags & CO_ASYNC_GENERATOR;
+    PyCodeObject *code = FRAME2CODE(frame);
+    int co_flags = code->co_flags;
+    Py_DECREF(code);
+    return (co_flags & (CO_COROUTINE | CO_ITERABLE_COROUTINE | CO_ASYNC_GENERATOR)) != 0;
 }
 
 static PyObject *
@@ -631,8 +634,7 @@ _ccode2pit(void *cco, uintptr_t current_tag)
                 // on the bound method. See: https://github.com/sumerc/yappi/issues/60
                 method_descriptor = PyObject_GetAttr(obj_type, name);
                 if (method_descriptor) {
-                    pit->fn_descriptor = method_descriptor;
-                    Py_INCREF(method_descriptor);
+                    pit->fn_descriptor = method_descriptor;  // Transfer the new reference.
                 }
                 PyErr_Clear();
 
@@ -643,7 +645,12 @@ _ccode2pit(void *cco, uintptr_t current_tag)
                 Py_DECREF(name);
                 if (mo != NULL) {
                     pit->name = PyObject_Repr(mo);
-                    Py_DECREF(mo);
+                    // A metaclass can hide the attribute but leave its raw descriptor.
+                    if (pit->fn_descriptor == NULL) {
+                        pit->fn_descriptor = mo;  // Transfer ownership.
+                    } else {
+                        Py_DECREF(mo);
+                    }
                     return pit;
                 }
             }
@@ -691,33 +698,36 @@ _code2pit(PyFrameObject *fobj, uintptr_t current_tag)
     cobj = FRAME2CODE(fobj);
     it = hfind(pits, (uintptr_t)cobj);
     if (it) {
+        Py_DECREF(cobj);
         return ((_pit *)it->val);
     }
 
     pit = _create_pit();
-    if (!pit)
+    if (!pit || !hadd(pits, (uintptr_t)cobj, (uintptr_t)pit)) {
+        Py_DECREF(cobj);
         return NULL;
-    if (!hadd(pits, (uintptr_t)cobj, (uintptr_t)pit))
-        return NULL;
+    }
 
     pit->name = NULL;
     Py_INCREF(cobj->co_filename);
     pit->modname = cobj->co_filename;
     pit->lineno = cobj->co_firstlineno;
-    pit->fn_descriptor = (PyObject *)cobj;
-    Py_INCREF(cobj);
+    pit->fn_descriptor = (PyObject *)cobj;  // Transfer ownership to _del_pit.
 
     if (cobj->co_argcount) {
-        // There has been a lot going on with `co_varnames`, but finally in 
-        // 3.11.0rc1, it is added as a public API
 #if PY_VERSION_HEX >= 0x030B0000 // Python 3.11+
         co_varnames = PyCode_GetVarnames(cobj);
+        if (!co_varnames)
+            PyErr_Clear();  // Fall back to the plain function name.
 #else
         co_varnames = cobj->co_varnames;
 #endif
-        const char *firstarg = PyStr_AS_CSTRING(PyTuple_GET_ITEM(co_varnames, 0));
-
-        if (!strcmp(firstarg, "self")) {
+        int has_self = co_varnames && PyUnicode_CompareWithASCIIString(
+            PyTuple_GET_ITEM(co_varnames, 0), "self") == 0;
+#if PY_VERSION_HEX >= 0x030B0000
+        Py_XDECREF(co_varnames);
+#endif
+        if (has_self) {
             PyObject* locals = _get_locals(fobj);
             if (locals) {
                 PyObject* self = PyDict_GetItemString(locals, "self");
