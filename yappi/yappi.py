@@ -10,6 +10,7 @@ import warnings
 import types
 import inspect
 import itertools
+import weakref
 try:
     from thread import get_ident  # Python 2
 except ImportError:
@@ -32,13 +33,10 @@ LINESEP = os.linesep
 COLUMN_GAP = 2
 YPICKLE_PROTOCOL = 2
 
-# this dict holds {full_name: code object or PyCfunctionobject}. We did not hold
-# this in YStat because it makes it unpickable. I played with some code to make it
-# unpickable by NULLifying the fn_descriptor attrib. but there were lots of happening
-# and some multithread tests were failing, I switched back to a simpler design:
-# do not hold fn_descriptor inside YStats. This is also better design since YFuncStats
-# will have this value only optionally because of unpickling problems of CodeObjects.
-_fn_descriptor_dict = {}
+# Keep descriptors outside pickled stats. Reading stats must not extend the
+# lifetime of Python code. Some builtin method descriptors cannot be weakly held.
+_code_objects = weakref.WeakValueDictionary()
+_builtin_descriptors = {}
 
 COLUMNS_FUNCSTATS = ["name", "ncall", "ttot", "tsub", "tavg"]
 SORT_TYPES_FUNCSTATS = {
@@ -171,6 +169,10 @@ def _func_fullname(builtin, module, lineno, name):
         return "%s:%d %s" % (module, lineno, name)
 
 
+def _descriptor_map(builtin):
+    return _builtin_descriptors if builtin else _code_objects
+
+
 def module_matches(stat, modules):
 
     if not isinstance(stat, YStat):
@@ -186,14 +188,20 @@ def module_matches(stat, modules):
     if not len(modules):
         raise YappiError("Argument 'modules' cannot be empty.")
 
-    if stat.full_name not in _fn_descriptor_dict:
+    descriptor = _descriptor_map(stat.builtin).get(stat.full_name)
+    if descriptor is None and stat.builtin:
         return False
 
     modules = set(modules)
     for module in modules:
         if not isinstance(module, types.ModuleType):
             raise YappiError(f"Non-module item in 'modules'. ({module})")
-    return inspect.getmodule(_fn_descriptor_dict[stat.full_name]) in modules
+    # A Python stat can outlive its code object. Its filename still identifies
+    # the module, even after the weak reference expires.
+    if descriptor is None:
+        # A stripped basename could resolve to a different file in the cwd.
+        return os.path.isabs(stat.module) and inspect.getmodule(None, stat.module) in modules
+    return inspect.getmodule(descriptor) in modules
 
 
 def func_matches(stat, funcs):
@@ -222,7 +230,8 @@ def func_matches(stat, funcs):
     if not len(funcs):
         raise YappiError("Argument 'funcs' cannot be empty.")
 
-    if stat.full_name not in _fn_descriptor_dict:
+    descriptor = _descriptor_map(stat.builtin).get(stat.full_name)
+    if descriptor is None:
         return False
 
     funcs = set(funcs)
@@ -236,7 +245,7 @@ def func_matches(stat, funcs):
             funcs.add(func.__code__)
 
     try:
-        return _fn_descriptor_dict[stat.full_name] in funcs
+        return descriptor in funcs
     except TypeError:
         # some builtion methods like <method 'get' of 'dict' objects> are not hashable
         # thus we cannot search for them in funcs set.
@@ -846,7 +855,6 @@ class YFuncStats(YStatsIndexable):
         return result
 
     def _enumerator(self, stat_entry):
-        global _fn_descriptor_dict
         fname, fmodule, flineno, fncall, fnactualcall, fbuiltin, fttot, ftsub, \
             findex, fchildren, fctxid, fctxname, ftag, ffn_descriptor = stat_entry
 
@@ -854,7 +862,7 @@ class YFuncStats(YStatsIndexable):
         ffull_name = _func_fullname(bool(fbuiltin), fmodule, flineno, fname)
         ftavg = fttot / fncall
         fstat = YFuncStat(stat_entry + (ftavg, ffull_name))
-        _fn_descriptor_dict[ffull_name] = ffn_descriptor
+        _descriptor_map(fbuiltin)[ffull_name] = ffn_descriptor
 
         # do not show profile stats of yappi itself.
         if os.path.basename(

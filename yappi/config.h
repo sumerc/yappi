@@ -21,6 +21,7 @@
 #define HT_PIT_SIZE 10
 #define HT_TAG_SIZE 10
 #define HT_TAGGED_PIT_SIZE 4
+#define HT_CORO_SIZE 2
 #define HT_CTX_SIZE 10
 #define HT_RLEVEL_SIZE 10
 #define DEFAULT_TEST_ELAPSED_TIME 3
