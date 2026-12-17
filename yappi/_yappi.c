@@ -47,17 +47,6 @@ typedef struct {
     struct _pit_children_info *next;
 } _pit_children_info;
 
-typedef struct {
-    // we currently use frame pointer for identifying the running coroutine on
-    // a specific _pit.
-    PyFrameObject *frame;
-
-    // the first time this coroutine is seen on stack
-    long long t0;
-
-    struct _coro *next;
-} _coro;
-
 // module definitions
 typedef struct {
     PyObject *name;
@@ -81,8 +70,8 @@ typedef struct {
     // per-pit instead of dealing with the keys and their references.
     unsigned int index;
 
-    // concurrent running coroutines on this _pit
-    _coro *coroutines;
+    // Frame address -> first wall-clock tick, scoped to this function, tag and context.
+    _htab *coroutines;
 
     // TODO: Comment
     PyObject *fn_descriptor;
@@ -509,6 +498,13 @@ _thread2ctx(PyThreadState *ts)
     return (_ctx *)it->val;
 }
 
+static int
+_free_coro_timer(_hitem *item, void *arg)
+{
+    yfree((void *)item->val);
+    return 0;
+}
+
 // the pit will be cleared by the relevant freelist. we do not free it here.
 // we only DECREF the Python objects the pit owns (fn_descriptor, name, modname).
 static void
@@ -517,6 +513,13 @@ _del_pit(_pit *pit)
     // the pit will be freed by fldestrot() in clear_stats, otherwise it stays
     // for later enumeration
     _pit_children_info *it,*next;
+
+    // Profiling can stop while some frames are still suspended.
+    if (pit->coroutines) {
+        henum(pit->coroutines, _free_coro_timer, NULL);
+        htdestroy(pit->coroutines);
+        pit->coroutines = NULL;
+    }
 
     // free children
     it = pit->children;
@@ -927,91 +930,54 @@ _get_frame_elapsed(void)
 }
 
 static void
-_print_coros(_pit *cp)
-{
-    _coro *coro;
-
-    printf("Printing coroutines on %s...\n", PyStr_AS_CSTRING(cp->name));
-    coro = cp->coroutines;
-    while(coro) {
-        printf("CORO %s %p %lld\n", PyStr_AS_CSTRING(cp->name), coro->frame, coro->t0);
-        coro = (_coro *)coro->next;
-    }
-}
-
-static int 
 _coro_enter(_pit *cp, PyFrameObject *frame)
 {
-    _coro *coro;
+    long long *t0;
 
-    if (!(get_timing_clock_type() == WALL_CLOCK) || 
-        (get_rec_level((uintptr_t)cp) != 1)) {
-            return 0;
+    if (get_timing_clock_type() != WALL_CLOCK || get_rec_level((uintptr_t)cp) != 1)
+        return;
+
+    if (!cp->coroutines) {
+        cp->coroutines = htcreate(HT_CORO_SIZE);
+        if (!cp->coroutines)
+            return;
+    } else if (hfind(cp->coroutines, (uintptr_t)frame)) {
+        return;  // Resuming a suspended frame. Keep its original start time.
     }
 
-    // if we already have this coro then it was yielded before
-    coro = cp->coroutines;
-    while(coro) {
-        if (coro->frame == frame) {
-            return 0;
-        }
-        coro = (_coro *)coro->next;
-    }
-
-    //printf("CORO ENTER %s %p %lld\n", PyStr_AS_CSTRING(cp->name), frame, tickcount());
-
-    coro = ymalloc(sizeof(_coro));
-    if (!coro) {
-        return -1;
-    }
-
-    coro->frame = frame;
-    coro->t0 = tickcount();
-    coro->next = NULL;
-    
-    if (cp->coroutines) {
-        coro->next = (struct _coro *)cp->coroutines;
-    }
-    cp->coroutines = coro;
-
-    return 1;
+    // A tick can be wider than uintptr_t on 32-bit builds.
+    t0 = ymalloc(sizeof(*t0));
+    if (!t0)
+        return;
+    *t0 = tickcount();
+    if (!hadd(cp->coroutines, (uintptr_t)frame, (uintptr_t)t0))
+        yfree(t0);
 }
 
-static long long 
+static long long
 _coro_exit(_pit *cp, PyFrameObject *frame)
 {
-    _coro *coro, *prev;
-    long long _t0;
+    _hitem *item;
+    long long elapsed;
 
-    if (!(get_timing_clock_type() == WALL_CLOCK) || 
-        (get_rec_level((uintptr_t)cp) != 1)) {
-            return 0;
+    if (!cp->coroutines || get_rec_level((uintptr_t)cp) != 1)
+        return 0;
+
+    item = hfind(cp->coroutines, (uintptr_t)frame);
+    if (!item)
+        return 0;  // The frame entered before profiling started.
+
+    // Exclude the cost of destroying the index from the last frame.
+    elapsed = tickcount() - *(long long *)item->val;
+    yfree((void *)item->val);
+    hfree(cp->coroutines, item);
+    // Reuse small tables for sequential calls, but release peak allocations.
+    if (!hcount(cp->coroutines) && cp->coroutines->logsize > HT_CORO_SIZE) {
+        htdestroy(cp->coroutines);
+        cp->coroutines = NULL;
     }
-
-    //printf("CORO EXIT %s %p %lld\n", PyStr_AS_CSTRING(cp->name), frame, tickcount());
-
-    prev = NULL;
-    coro = cp->coroutines;
-    while(coro) {
-        if (coro->frame == frame) {
-            _t0 = coro->t0;
-            if (prev) {
-                prev->next = coro->next;
-            } else {
-                cp->coroutines = (_coro *)coro->next;
-            }
-            yfree(coro);
-            //printf("CORO EXIT(elapsed) %s %p %lld\n", PyStr_AS_CSTRING(cp->name), frame, tickcount()-_t0);
-            return tickcount() - _t0;
-        }
-        prev = coro;
-        coro = (_coro *)coro->next;
-    }
-
-    // expected: a func leaves without enter
-    return 0;
+    return elapsed;
 }
-
 
 static void
 _call_enter(PyObject *self, PyFrameObject *frame, PyObject *arg, int ccall)
@@ -2287,7 +2253,6 @@ PyInit__yappi(void)
     test_timings = NULL;
 
     SUPPRESS_WARNING(_DebugPrintObjects);
-    SUPPRESS_WARNING(_print_coros);
 
     if (!_init_profiler()) {
         PyErr_SetString(YappiProfileError, "profiler cannot be initialized.");

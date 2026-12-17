@@ -22,22 +22,24 @@ _hgrow(_htab *ht)
 {
     int i;
     _htab *dummy;
-    _hitem *p, *next, *it;
+    _hitem *p, *next;
+    unsigned int h;
 
     dummy = htcreate(ht->logsize+1);
     if (!dummy)
         return 0;
+    // Relink live entries without allocating partway through the move.
     for(i=0; i<ht->realsize; i++) {
         p = ht->_table[i];
         while(p) {
             next = p->next;
-            if (!hadd(dummy, p->key, p->val))
-                return 0;
-            it = hfind(dummy, p->key);
-            if (!it)
-                return 0;
-            it->free = p->free;
-            yfree(p);
+            if (p->free) {
+                yfree(p);
+            } else {
+                h = HHASH(dummy, p->key);
+                p->next = dummy->_table[h];
+                dummy->_table[h] = p;
+            }
             p = next;
         }
     }
@@ -47,6 +49,8 @@ _hgrow(_htab *ht)
     ht->logsize = dummy->logsize;
     ht->realsize = dummy->realsize;
     ht->mask = dummy->mask;
+    ht->count -= ht->freecount;
+    ht->freecount = 0;
     yfree(dummy);
     return 1;
 }
@@ -104,6 +108,12 @@ hadd(_htab *ht, uintptr_t key, uintptr_t val)
     unsigned int h;
     _hitem *new, *p;
 
+    // On failure the caller still owns val. Grow before inserting it.
+    if ((ht->count - ht->freecount + 1) >= HLOADFACTOR * ht->realsize) {
+        if (!_hgrow(ht))
+            return 0;
+    }
+
     h = HHASH(ht, key);
     p = ht->_table[h];
     new = NULL;
@@ -130,13 +140,6 @@ hadd(_htab *ht, uintptr_t key, uintptr_t val)
         new->free = 0;
         ht->_table[h] = new;
         ht->count++;
-    }
-    // need resizing?
-    if (((ht->count - ht->freecount) / (double)ht->realsize) >= HLOADFACTOR) {
-        ydprintf("hashtab resize.(%p)", ht);
-        if (!_hgrow(ht)) {
-            return 0;
-        }
     }
     return 1;
 }
