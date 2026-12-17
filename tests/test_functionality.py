@@ -864,6 +864,25 @@ class BasicUsage(utils.YappiUnitTestCase):
 
 class StatSaveScenarios(utils.YappiUnitTestCase):
 
+    def test_pstats_recursive_call_counts(self):
+        import pstats
+        import tempfile
+
+        def fact(n):
+            return 1 if n == 0 else n * fact(n - 1)
+
+        stats = utils.run_and_get_func_stats(fact, 9)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "recursive.pstat")
+            stats.save(path, type="pstat")
+            exported = pstats.Stats(path)
+
+        key = (fact.__code__.co_filename, fact.__code__.co_firstlineno, "fact")
+        primitive, total, _, _, callers = exported.stats[key]
+        self.assertEqual((primitive, total), (1, 10))
+        # Caller entries store the total first, including all nine recursive calls.
+        self.assertEqual(callers[key][0], 9)
+
     def test_pstats_conversion(self):
 
         def pstat_id(fs):

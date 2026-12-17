@@ -259,7 +259,7 @@ some differences between the statistics parameters. The PSTAT format is as follo
 PSTAT expects a dict. entry as following:
 
 stats[("mod_name", line_no, "func_name")] = \
-    ( total_call_count, actual_call_count, total_time, cumulative_time,
+    ( primitive_call_count, total_call_count, total_time, cumulative_time,
     {
         ("mod_name", line_no, "func_name") :
         (total_call_count, --> total count caller called the callee
@@ -324,11 +324,11 @@ def convert2pstats(stats):
             _callers[ct][pstat_id(fs)
                          ] = (ct.ncall, ct.nactualcall, ct.tsub, ct.ttot)
 
-    # populate the pstat dict.
+    # pstats stores primitive calls first for functions, total calls first for callers.
     for fs in stats:
         _pdict[pstat_id(fs)] = (
-            fs.ncall,
             fs.nactualcall,
+            fs.ncall,
             fs.tsub,
             fs.ttot,
             _callers[fs],
