@@ -38,7 +38,16 @@ jobs:
       run: python run_tests.py
 
   test-debug:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: test-debug
+            script: run_tests.py
+          - name: test-refleaks
+            script: tests/refleak.py
     steps:
     - uses: actions/checkout@v5
     - name: Cache Python debug build
@@ -62,4 +71,4 @@ jobs:
     - name: Run tests (debug build)
       run: |
         export PATH=$HOME/python-debug/bin:$PATH
-        python3.12 run_tests.py
+        python3.12 ${{ matrix.script }}
