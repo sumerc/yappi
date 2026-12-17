@@ -1724,6 +1724,115 @@ class MultithreadedScenarios(utils.YappiUnitTestCase):
         # After thread exit, only our local reference should remain.
         self.assertEqual(sys.getrefcount(tid), sys.getrefcount(control))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS-only Mach port leak test")
+    def test_macos_cpu_clock_mach_port_leak(self):
+        import ctypes
+
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        libc.mach_task_self.argtypes = []
+        libc.mach_task_self.restype = ctypes.c_uint32
+        libc.pthread_self.argtypes = []
+        libc.pthread_self.restype = ctypes.c_void_p
+        libc.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
+        libc.pthread_mach_thread_np.restype = ctypes.c_uint32
+        libc.mach_port_get_refs.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        libc.mach_port_get_refs.restype = ctypes.c_int
+        libc.mach_port_names.argtypes = [
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        libc.mach_port_names.restype = ctypes.c_int
+        libc.vm_deallocate.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
+        libc.vm_deallocate.restype = ctypes.c_int
+
+        MACH_PORT_RIGHT_SEND = 0
+        MACH_PORT_TYPE_DEAD_NAME = 0x00100000
+
+        def get_self_send_urefs():
+            task = libc.mach_task_self()
+            port = libc.pthread_mach_thread_np(libc.pthread_self())
+            refs = ctypes.c_uint32(0)
+            kr = libc.mach_port_get_refs(
+                task, port, MACH_PORT_RIGHT_SEND, ctypes.byref(refs)
+            )
+            self.assertEqual(kr, 0)
+            return refs.value
+
+        def get_dead_name_count():
+            task = libc.mach_task_self()
+            names = ctypes.c_void_p()
+            names_cnt = ctypes.c_uint32(0)
+            types = ctypes.c_void_p()
+            types_cnt = ctypes.c_uint32(0)
+            kr = libc.mach_port_names(
+                task,
+                ctypes.byref(names),
+                ctypes.byref(names_cnt),
+                ctypes.byref(types),
+                ctypes.byref(types_cnt),
+            )
+            self.assertEqual(kr, 0)
+            try:
+                type_arr = (ctypes.c_uint32 * types_cnt.value).from_address(
+                    types.value
+                )
+                return sum(1 for t in type_arr if (t & MACH_PORT_TYPE_DEAD_NAME))
+            finally:
+                if names.value:
+                    libc.vm_deallocate(
+                        task, names, names_cnt.value * ctypes.sizeof(ctypes.c_uint32)
+                    )
+                if types.value:
+                    libc.vm_deallocate(
+                        task, types, types_cnt.value * ctypes.sizeof(ctypes.c_uint32)
+                    )
+
+        def noop():
+            pass
+
+        # 1. Single-thread send-right urefs must not grow on CPU clock calls.
+        yappi.set_clock_type("cpu")
+        urefs_before = get_self_send_urefs()
+        yappi.start(builtins=False, profile_threads=False)
+        for _ in range(500):
+            noop()
+        for _ in range(50):
+            yappi.get_clock_time()
+        yappi.stop()
+        yappi.clear_stats()
+        urefs_after = get_self_send_urefs()
+        self.assertEqual(urefs_after, urefs_before)
+
+        # 2. Exited profiled worker threads must not leave leaked dead-name ports.
+        for _ in range(2):
+            t = threading.Thread(target=noop)
+            t.start()
+            t.join()
+
+        dead_before = get_dead_name_count()
+        yappi.set_clock_type("cpu")
+        yappi.start(builtins=False, profile_threads=True)
+        for _ in range(50):
+            t = threading.Thread(target=noop)
+            t.start()
+            t.join()
+        yappi.stop()
+        yappi.clear_stats()
+        dead_after = get_dead_name_count()
+        self.assertEqual(dead_after, dead_before)
+
 
 class NonRecursiveFunctions(utils.YappiUnitTestCase):
 

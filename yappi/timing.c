@@ -86,13 +86,16 @@ tickcount(void)
         mach_msg_type_number_t tinfo_cnt;
 
         tinfo_cnt = THREAD_INFO_MAX;
-        thread_info(mach_thread_self(), THREAD_BASIC_INFO, (thread_info_t)tinfo_d, &tinfo_cnt);
-        tinfo_b = (thread_basic_info_t)tinfo_d;
-
-        if (!(tinfo_b->flags & TH_FLAGS_IDLE))
+        if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO,
+                (thread_info_t)tinfo_d, &tinfo_cnt) == KERN_SUCCESS)
         {
-            rc = (tinfo_b->user_time.seconds + tinfo_b->system_time.seconds);
-            rc = (rc * 1000000) + (tinfo_b->user_time.microseconds + tinfo_b->system_time.microseconds);
+            tinfo_b = (thread_basic_info_t)tinfo_d;
+
+            if (!(tinfo_b->flags & TH_FLAGS_IDLE))
+            {
+                rc = (tinfo_b->user_time.seconds + tinfo_b->system_time.seconds);
+                rc = (rc * 1000000) + (tinfo_b->user_time.microseconds + tinfo_b->system_time.microseconds);
+            }
         }
     } else if (g_clock_type == WALL_CLOCK) {
         rc = gettimeofday_usec();
