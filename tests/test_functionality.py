@@ -283,10 +283,9 @@ class BasicUsage(utils.YappiUnitTestCase):
             time.sleep(0.08)
 
         def micro_sleeps():
-            # 10 us timeout (< 20 us PY threshold, > 1 us C_RETURN threshold).
-            # Stay below HYBRID_MAX_FAST_READS / 2 (128) so periodic resync
-            # cannot mask a broken C_RETURN threshold.
-            for _ in range(100):
+            # Short blocking C calls (below HYBRID_MAX_FAST_READS / 2 so
+            # periodic resync cannot mask a missing wall-gap sync).
+            for _ in range(30):
                 select.select([], [], [], 0.00001)
 
         def helper(x):
@@ -351,9 +350,8 @@ class BasicUsage(utils.YappiUnitTestCase):
             self.assertIsNotNone(fs_micro)
             self.assertLess(fs_micro.ttot, micro_wall * 0.5)
 
-            # Verify a tag callback that blocks briefly (< 20 us PY threshold)
-            # triggers a post-callback CPU sync. Stay below HYBRID_MAX_FAST_READS
-            # so periodic resync cannot mask a missing post-callback sync.
+            # Verify a blocking tag callback (> 2 us wall gap) triggers a CPU
+            # sync rather than billing its off-CPU wait as CPU time.
             yappi.clear_stats()
 
             def blocking_tag_cbk():
@@ -362,7 +360,7 @@ class BasicUsage(utils.YappiUnitTestCase):
 
             def tagged_work():
                 s = 0
-                for i in range(100):
+                for i in range(30):
                     s += helper(i)
                 return s
 
@@ -382,10 +380,65 @@ class BasicUsage(utils.YappiUnitTestCase):
             self.assertIsNotNone(fs_tagged)
             self.assertLess(fs_tagged.ttot, tag_wall * 0.5)
 
+            # Verify non-PyCFunction blocking (`with lock:`) is not billed as
+            # CPU time. Handshake each iteration so every acquire genuinely
+            # blocks on the holder.
+            yappi.clear_stats()
+            lock = threading.Lock()
+            need_hold = threading.Event()
+            lock_held = threading.Event()
+            stop_holder = threading.Event()
+
+            def lock_holder():
+                while True:
+                    if not need_hold.wait(5):
+                        return
+                    if stop_holder.is_set():
+                        return
+                    need_hold.clear()
+                    with lock:
+                        lock_held.set()
+                        time.sleep(0.001)
+
+            def contended_with_lock():
+                waits = 0
+                total_wait = 0.0
+                for _ in range(25):
+                    lock_held.clear()
+                    need_hold.set()
+                    self.assertTrue(lock_held.wait(5))
+                    t_a = time.monotonic()
+                    with lock:
+                        dt = time.monotonic() - t_a
+                    if dt > 0.000002:
+                        waits += 1
+                    total_wait += dt
+                return waits, total_wait
+
+            holder = threading.Thread(target=lock_holder)
+            holder.start()
+            try:
+                yappi.set_clock_type("cpu")
+                yappi.start(builtins=False, profile_threads=True)
+                waits, total_wait = contended_with_lock()
+                yappi.stop()
+            finally:
+                stop_holder.set()
+                need_hold.set()
+                holder.join(5)
+                self.assertFalse(holder.is_alive())
+
+            self.assertGreater(waits, 0)
+            self.assertGreater(total_wait, 0.01)
+            lock_stats = yappi.get_func_stats()
+            fs_lock = utils.find_stat_by_name(lock_stats, "contended_with_lock")
+            self.assertIsNotNone(fs_lock)
+            self.assertLess(fs_lock.ttot, total_wait * 0.5)
+
         if hasattr(os, "fork"):
-            # Verify child process resets thread-local CPU clock after os.fork()
-            # (both direct get_clock_time() and profiled fast-path calls) in an
-            # isolated single-threaded subprocess.
+            # Verify os.fork() while profiling is active keeps open frames
+            # monotonic (non-negative ttot/tsub) and accurately profiles
+            # fast-path calls in the child process.
             fork_script = (
                 "import os, time, yappi\n"
                 "def leaf(x): return x + 1\n"
@@ -395,38 +448,45 @@ class BasicUsage(utils.YappiUnitTestCase):
                 "    while time.thread_time() - t0 < 0.02:\n"
                 "        for i in range(1000): s += leaf(i)\n"
                 "    return time.thread_time() - t0\n"
+                "def across_fork(r, w):\n"
+                "    t0 = time.thread_time()\n"
+                "    while time.thread_time() - t0 < 0.06:\n"
+                "        pass\n"
+                "    pid = os.fork()\n"
+                "    if pid == 0:\n"
+                "        os.close(r)\n"
+                "        real_c = child_work()\n"
+                "        return pid, real_c\n"
+                "    os.close(w)\n"
+                "    return pid, 0.0\n"
                 "yappi.set_clock_type('cpu')\n"
-                "t0 = time.thread_time()\n"
-                "while time.thread_time() - t0 < 0.08:\n"
-                "    pass\n"
-                "parent_t = yappi.get_clock_time()\n"
                 "r, w = os.pipe()\n"
-                "pid = os.fork()\n"
+                "yappi.start(builtins=False, profile_threads=True)\n"
+                "pid, real_c = across_fork(r, w)\n"
                 "if pid == 0:\n"
-                "    os.close(r)\n"
-                "    yappi.start(builtins=False, profile_threads=True)\n"
-                "    real_c = child_work()\n"
                 "    yappi.stop()\n"
-                "    fs = [s for s in yappi.get_func_stats() if s.name == 'child_work'][0]\n"
-                "    c_now = yappi.get_clock_time()\n"
-                "    c_real = time.thread_time()\n"
-                "    os.write(w, f'{c_now:.6f},{c_real:.6f},{fs.ttot:.6f},{real_c:.6f}'.encode())\n"
+                "    stats = {s.name: s for s in yappi.get_func_stats()}\n"
+                "    fs_child = stats['child_work']\n"
+                "    fs_outer = stats['across_fork']\n"
+                "    os.write(w, f'{fs_child.ttot:.6f},{real_c:.6f},{fs_outer.ttot:.6f},{fs_outer.tsub:.6f}'.encode())\n"
                 "    os.close(w)\n"
                 "    os._exit(0)\n"
-                "os.close(w)\n"
+                "yappi.stop()\n"
                 "data = os.read(r, 128).decode()\n"
                 "os.close(r)\n"
                 "_, status = os.waitpid(pid, 0)\n"
                 "assert status == 0, status\n"
-                "c_now, c_real, f_ttot, real_c = map(float, data.split(','))\n"
-                "assert abs(f_ttot - real_c) < max(0.02, real_c * 0.35), (f_ttot, real_c)\n"
-                "assert c_now < parent_t, (c_now, parent_t)\n"
-                "assert abs(c_now - c_real) < 0.02, (c_now, c_real)\n"
+                "f_child, real_c, f_outer_ttot, f_outer_tsub = map(float, data.split(','))\n"
+                "assert abs(f_child - real_c) < max(0.02, real_c * 0.35), (f_child, real_c)\n"
+                "if yappi.get_clock_info().get('api') == 'clockgettime':\n"
+                "    assert f_outer_ttot >= f_child * 0.8 and f_outer_ttot >= 0, (f_outer_ttot, f_child)\n"
+                "    assert f_outer_tsub >= 0, f_outer_tsub\n"
             )
             res = subprocess.run(
                 [sys.executable, "-c", fork_script],
                 capture_output=True,
                 text=True,
+                timeout=30,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
 

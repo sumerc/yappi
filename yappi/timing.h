@@ -19,7 +19,7 @@
 #include <time.h>
 
 #if defined(CLOCK_THREAD_CPUTIME_ID) && \
-    (!defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED >= 101200)
+    (defined(__aarch64__) || !defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED >= 101200)
 #define USE_CLOCK_TYPE_CLOCKGETTIME
 #define USE_HYBRID_CPU_CLOCK
 #else
@@ -68,8 +68,7 @@
 #endif
 #endif
 
-#define HYBRID_CPU_PY_THRESHOLD_NS 20000LL
-#define HYBRID_CPU_CRETURN_THRESHOLD_NS 1000LL
+#define HYBRID_CPU_MAX_FAST_WALL_NS 2000LL
 
 typedef enum
 {
@@ -77,8 +76,9 @@ typedef enum
     CPU_CLOCK = 0x01,
 }clock_type_t;
 
+void timing_init(void);
 long long tickcount(void);
-long long tickcount_event(long long max_fast_wall_ns);
+long long tickcount_event(void);
 void tickcount_mark_sync_needed(void);
 double tickfactor(void);
 int set_timing_clock_type(clock_type_t type);

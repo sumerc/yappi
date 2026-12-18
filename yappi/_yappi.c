@@ -334,7 +334,6 @@ _call_funcobjargs(PyObject *func, PyObject *args)
     _callback_depth++;
     result = PyObject_CallFunctionObjArgs(func, args);
     _callback_depth--;
-    tickcount_mark_sync_needed();
     current_ctx = _local_current_ctx;
     prev_ctx = _local_prev_ctx;
 
@@ -889,16 +888,16 @@ decr_rec_level(uintptr_t key)
 
 
 static long long
-_ctx_tickcount(long long max_fast_wall_ns) {
+_ctx_tickcount(void) {
     long long now;
 
-    now = tickcount_event(max_fast_wall_ns);
+    now = tickcount_event();
     current_ctx->last_seen = now;
     return now;
 }
 
 static long long
-_get_frame_elapsed(long long max_fast_wall_ns)
+_get_frame_elapsed(void)
 {
     _cstackitem *ci;
     _pit *cp;
@@ -924,7 +923,7 @@ _get_frame_elapsed(long long max_fast_wall_ns)
         }
 
     } else {
-        result = _ctx_tickcount(max_fast_wall_ns) - ci->t0;
+        result = _ctx_tickcount() - ci->t0;
     }
 
     return result;
@@ -1026,7 +1025,7 @@ _call_enter(PyObject *self, PyFrameObject *frame, PyObject *arg, int ccall)
         return;
     }
 
-    ci->t0 = _ctx_tickcount(HYBRID_CPU_PY_THRESHOLD_NS);
+    ci->t0 = _ctx_tickcount();
 
     incr_rec_level((uintptr_t)cp);
 
@@ -1048,8 +1047,7 @@ _call_leave(PyObject *self, PyFrameObject *frame, PyObject *arg, int ccall)
     // printf("call LEAVE:%s %s\n", PyStr_AS_CSTRING(frame->f_code->co_filename),
     //                              PyStr_AS_CSTRING(frame->f_code->co_name));
 
-    elapsed = _get_frame_elapsed(
-        ccall ? HYBRID_CPU_CRETURN_THRESHOLD_NS : HYBRID_CPU_PY_THRESHOLD_NS);
+    elapsed = _get_frame_elapsed();
 
     // leaving a frame while callstack is empty?
     cp = _pop_frame();
@@ -2256,6 +2254,8 @@ PyInit__yappi(void)
     test_timings = NULL;
 
     SUPPRESS_WARNING(_DebugPrintObjects);
+
+    timing_init();
 
     if (!_init_profiler()) {
         PyErr_SetString(YappiProfileError, "profiler cannot be initialized.");
