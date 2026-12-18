@@ -36,6 +36,182 @@ static long long gettimeofday_usec(void)
 }
 #endif
 
+#if defined(USE_HYBRID_CPU_CLOCK)
+
+#define HYBRID_MAX_FAST_READS 64U
+
+static int g_hybrid_initialized = 0;
+static unsigned long long g_fork_gen = 1;
+
+static void
+hybrid_atfork_child(void)
+{
+    g_fork_gen++;
+}
+
+#if defined(_MACH)
+static mach_timebase_info_data_t g_mach_tb = {1, 1};
+
+void
+timing_init(void)
+{
+    if (g_hybrid_initialized) {
+        return;
+    }
+    mach_timebase_info(&g_mach_tb);
+    if (g_mach_tb.denom == 0) {
+        g_mach_tb.numer = 1;
+        g_mach_tb.denom = 1;
+    }
+    pthread_atfork(NULL, NULL, hybrid_atfork_child);
+    g_hybrid_initialized = 1;
+}
+
+static long long
+fast_monotonic_ns(void)
+{
+    uint64_t t = mach_absolute_time();
+    if (g_mach_tb.numer == g_mach_tb.denom) {
+        return (long long)t;
+    }
+    return (long long)((t / g_mach_tb.denom) * g_mach_tb.numer +
+                       ((t % g_mach_tb.denom) * g_mach_tb.numer) / g_mach_tb.denom);
+}
+#else
+void
+timing_init(void)
+{
+    if (g_hybrid_initialized) {
+        return;
+    }
+    pthread_atfork(NULL, NULL, hybrid_atfork_child);
+    g_hybrid_initialized = 1;
+}
+
+static long long
+fast_monotonic_ns(void)
+{
+    struct timespec tp;
+    if (clock_gettime(CLOCK_MONOTONIC, &tp) != 0) {
+        return -1;
+    }
+    return (long long)tp.tv_sec * 1000000000LL + tp.tv_nsec;
+}
+#endif
+
+static long long
+real_thread_cpu_ns(void)
+{
+    struct timespec tp;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &tp) != 0) {
+        return -1;
+    }
+    return (long long)tp.tv_sec * 1000000000LL + tp.tv_nsec;
+}
+
+static Y_THREAD_LOCAL unsigned long long tl_fork_gen = 0;
+static Y_THREAD_LOCAL long long tl_fork_offset_ns = 0;
+static Y_THREAD_LOCAL long long tl_last_wall_ns = 0;
+static Y_THREAD_LOCAL long long tl_last_real_cpu_ns = 0;
+static Y_THREAD_LOCAL long long tl_est_cpu_ns = 0;
+static Y_THREAD_LOCAL long long tl_virtual_cpu_ns = 0;
+static Y_THREAD_LOCAL unsigned int tl_fast_reads = 0;
+static Y_THREAD_LOCAL int tl_force_sync = 0;
+
+void
+tickcount_mark_sync_needed(void)
+{
+    tl_force_sync = 1;
+}
+
+/*
+ * Preemption-guarded hybrid per-thread CPU clock.
+ *
+ * Within short, uninterrupted execution windows (< HYBRID_CPU_MAX_FAST_WALL_NS
+ * and fewer than HYBRID_MAX_FAST_READS consecutive fast reads), wall-clock
+ * delta equals thread CPU delta and avoids a kernel syscall. Any longer gap
+ * (sleep, I/O, lock wait, OS preemption, slow callback), sticky sync request
+ * (context switch, direct tickcount()), or periodic anchor resyncs
+ * tl_est_cpu_ns unconditionally against CLOCK_THREAD_CPUTIME_ID while keeping
+ * tl_virtual_cpu_ns monotonic with tightly bounded drift (at most one fast
+ * window). Across os.fork(), tl_fork_offset_ns preserves monotonicity for any
+ * frames already open on the call stack.
+ */
+static long long
+hybrid_cpu_tickcount(int force_sync)
+{
+    long long w;
+    long long rc;
+    long long eff_rc;
+
+    if (tl_fork_gen != g_fork_gen) {
+        rc = real_thread_cpu_ns();
+        if (rc < 0) {
+            return tl_fork_gen ? tl_virtual_cpu_ns : 0;
+        }
+        if (tl_fork_gen == 0) {
+            tl_fork_offset_ns = 0;
+            tl_virtual_cpu_ns = rc;
+        } else {
+            tl_fork_offset_ns = tl_virtual_cpu_ns - rc;
+        }
+        tl_fork_gen = g_fork_gen;
+        tl_last_real_cpu_ns = rc;
+        tl_est_cpu_ns = tl_virtual_cpu_ns;
+        tl_last_wall_ns = fast_monotonic_ns();
+        tl_fast_reads = 0;
+        tl_force_sync = 0;
+        return tl_virtual_cpu_ns;
+    }
+
+    if (!force_sync && !tl_force_sync) {
+        w = fast_monotonic_ns();
+        if (w >= 0 && tl_last_wall_ns >= 0) {
+            long long dw = w - tl_last_wall_ns;
+            if (dw >= 0 && dw < HYBRID_CPU_MAX_FAST_WALL_NS &&
+                ++tl_fast_reads < HYBRID_MAX_FAST_READS) {
+                tl_last_wall_ns = w;
+                tl_est_cpu_ns += dw;
+                if (tl_est_cpu_ns > tl_virtual_cpu_ns) {
+                    tl_virtual_cpu_ns = tl_est_cpu_ns;
+                }
+                return tl_virtual_cpu_ns;
+            }
+        }
+    }
+
+    rc = real_thread_cpu_ns();
+    if (rc >= 0) {
+        if (rc < tl_last_real_cpu_ns) {
+            tl_fork_offset_ns = tl_virtual_cpu_ns - rc;
+        }
+        eff_rc = rc + tl_fork_offset_ns;
+        tl_last_real_cpu_ns = rc;
+        tl_est_cpu_ns = eff_rc;
+        if (eff_rc > tl_virtual_cpu_ns) {
+            tl_virtual_cpu_ns = eff_rc;
+        }
+    }
+    tl_last_wall_ns = fast_monotonic_ns();
+    tl_fast_reads = 0;
+    tl_force_sync = 0;
+    return tl_virtual_cpu_ns;
+}
+
+#else
+
+void
+timing_init(void)
+{
+}
+
+void
+tickcount_mark_sync_needed(void)
+{
+}
+
+#endif /* USE_HYBRID_CPU_CLOCK */
+
 #if defined(_WINDOWS)
 
 long long
@@ -52,6 +228,12 @@ tickcount(void)
         QueryPerformanceCounter(&li);
     }
     return li.QuadPart;
+}
+
+long long
+tickcount_event(void)
+{
+    return tickcount();
 }
 
 double
@@ -75,12 +257,21 @@ tickfactor(void)
 #elif defined(_MACH)
 
 long long
-tickcount(void)
+tickcount_event(void)
 {
     long long rc;
 
     rc = 0;
     if (g_clock_type == CPU_CLOCK) {
+#if defined(USE_HYBRID_CPU_CLOCK)
+        rc = hybrid_cpu_tickcount(0);
+#elif defined(USE_CLOCK_TYPE_CLOCKGETTIME)
+        struct timespec tp;
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &tp) == 0) {
+            rc = tp.tv_sec;
+            rc = rc * 1000000000 + tp.tv_nsec;
+        }
+#else
         thread_basic_info_t tinfo_b;
         thread_info_data_t tinfo_d;
         mach_msg_type_number_t tinfo_cnt;
@@ -97,35 +288,55 @@ tickcount(void)
                 rc = (rc * 1000000) + (tinfo_b->user_time.microseconds + tinfo_b->system_time.microseconds);
             }
         }
+#endif
     } else if (g_clock_type == WALL_CLOCK) {
         rc = gettimeofday_usec();
     }
     return rc;
 }
 
+long long
+tickcount(void)
+{
+#if defined(USE_HYBRID_CPU_CLOCK)
+    if (g_clock_type == CPU_CLOCK) {
+        return hybrid_cpu_tickcount(1);
+    }
+#endif
+    return tickcount_event();
+}
+
 double
 tickfactor(void)
 {
-     return 0.000001;
+    if (g_clock_type == CPU_CLOCK) {
+#if defined(USE_CLOCK_TYPE_CLOCKGETTIME)
+        return 0.000000001;
+#else
+        return 0.000001;
+#endif
+    }
+    return 0.000001;
 }
 
 #elif defined(_UNIX)
 
 long long
-tickcount(void)
+tickcount_event(void)
 {
     long long rc;
 
     rc = 0; // suppress "may be uninitialized" warning
     if (g_clock_type == CPU_CLOCK) {
-#if defined(USE_CLOCK_TYPE_CLOCKGETTIME)
+#if defined(USE_HYBRID_CPU_CLOCK)
+        rc = hybrid_cpu_tickcount(0);
+#elif defined(USE_CLOCK_TYPE_CLOCKGETTIME)
         struct timespec tp;
 
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &tp);
         rc = tp.tv_sec;
         rc = rc * 1000000000 + (tp.tv_nsec);
 #elif (defined(USE_CLOCK_TYPE_RUSAGE) && defined(RUSAGE_WHO))
-        struct timeval tv;
         struct rusage usage;
 
         getrusage(RUSAGE_WHO, &usage);
@@ -136,6 +347,17 @@ tickcount(void)
         rc = gettimeofday_usec();
     }
     return rc;
+}
+
+long long
+tickcount(void)
+{
+#if defined(USE_HYBRID_CPU_CLOCK)
+    if (g_clock_type == CPU_CLOCK) {
+        return hybrid_cpu_tickcount(1);
+    }
+#endif
+    return tickcount_event();
 }
 
 double

@@ -10,15 +10,25 @@
 
 #elif defined(_MACH)
 
+#include <AvailabilityMacros.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/thread_info.h>
 #include <pthread.h>
 #include <sys/time.h>
+#include <time.h>
 
+#if defined(CLOCK_THREAD_CPUTIME_ID) && \
+    (defined(__aarch64__) || !defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED >= 101200)
+#define USE_CLOCK_TYPE_CLOCKGETTIME
+#define USE_HYBRID_CPU_CLOCK
+#else
 #define USE_CLOCK_TYPE_THREADINFO
+#endif
 
 #elif defined(_UNIX)
 
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/time.h>
@@ -33,6 +43,9 @@
 */
 #if (defined(_POSIX_THREAD_CPUTIME) && defined(LIB_RT_AVAILABLE))
 #define USE_CLOCK_TYPE_CLOCKGETTIME
+#if defined(CLOCK_MONOTONIC)
+#define USE_HYBRID_CPU_CLOCK
+#endif
 #elif (defined(RUSAGE_THREAD) || defined(RUSAGE_LWP))
 #define USE_CLOCK_TYPE_RUSAGE
     #if defined(RUSAGE_LWP)
@@ -45,13 +58,28 @@
 #endif
 #endif
 
+#if defined(USE_HYBRID_CPU_CLOCK)
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)
+#define Y_THREAD_LOCAL _Thread_local
+#elif defined(__GNUC__) || defined(__clang__)
+#define Y_THREAD_LOCAL __thread
+#else
+#undef USE_HYBRID_CPU_CLOCK
+#endif
+#endif
+
+#define HYBRID_CPU_MAX_FAST_WALL_NS 2000LL
+
 typedef enum
 {
     WALL_CLOCK = 0x00,
     CPU_CLOCK = 0x01,
 }clock_type_t;
 
+void timing_init(void);
 long long tickcount(void);
+long long tickcount_event(void);
+void tickcount_mark_sync_needed(void);
 double tickfactor(void);
 int set_timing_clock_type(clock_type_t type);
 clock_type_t get_timing_clock_type(void);
