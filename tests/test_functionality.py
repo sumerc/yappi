@@ -1944,6 +1944,32 @@ class NonRecursiveFunctions(utils.YappiUnitTestCase):
         self.assertEqual(fsa.tsub, 0)  # no call_leave called
         self.assertEqual(fsb.ttot, 4)
 
+    def test_get_func_stats_while_running(self):
+        _timings = {"outer_1": 10, "parent_1": 8, "child_1": 2, "get_func_stats_1": 0}
+        _yappi._set_test_timings(_timings)
+
+        def child():
+            pass
+
+        def parent():
+            child()
+            yappi.get_func_stats()
+
+        def outer():
+            parent()
+
+        yappi.start()
+        outer()
+        yappi.stop()
+
+        stats = yappi.get_func_stats()
+        fsouter = utils.find_stat_by_name(stats, "outer")
+        fsparent = utils.find_stat_by_name(stats, "parent")
+        self.assertEqual((fsouter.ncall, fsouter.nactualcall), (1, 1))
+        self.assertEqual((fsparent.ncall, fsparent.nactualcall, fsparent.tsub), (1, 1, 6))
+        cfsparent = fsouter.children[fsparent]
+        self.assertEqual((cfsparent.ncall, cfsparent.tsub), (1, 6))
+
 
 class RecursiveFunctions(utils.YappiUnitTestCase):
 
