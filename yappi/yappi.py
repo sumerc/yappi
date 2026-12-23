@@ -1510,13 +1510,16 @@ def main():
 
     if (len(sys.argv) > 0):
         sys.path.insert(0, os.path.dirname(sys.argv[0]))
+        # like `python script.py`: the script runs in a __main__ module of its own
+        main_module = types.ModuleType('__main__')
+        main_module.__file__ = os.path.abspath(sys.argv[0])
+        sys.modules['__main__'] = main_module
         set_clock_type(options.clock_type)
         start(options.profile_builtins, not options.profile_single_thread)
         try:
             exec(
                 compile(open(sys.argv[0], encoding='utf8').read(), sys.argv[0], 'exec'),
-                sys._getframe(1).f_globals,
-                sys._getframe(1).f_locals
+                main_module.__dict__
             )
         finally:
             stop()
@@ -1532,4 +1535,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # `python -m yappi` executes a second copy of this module. Saved stats refer
+    # to the classes of the importable one.
+    from yappi import main
     main()
