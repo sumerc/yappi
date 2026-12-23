@@ -1,6 +1,7 @@
 import os
 import re
 import sys
+import tempfile
 import time
 import threading
 import unittest
@@ -416,6 +417,21 @@ class BasicUsage(utils.YappiUnitTestCase):
             b'name\\s+id\\s+tid\\s+ttot\\s+scnt\\s*\n', out
         )
         self.assertTrue(b'FancyThread' in thread_stats)
+
+    def test_run_as_module_script_namespace(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script = os.path.join(tmpdir, "script.py")
+            output = os.path.join(tmpdir, "stats.ys")
+            with open(script, "w") as f:
+                # "stop" must not replace yappi.stop()
+                f.write("stop = None\nprint(__file__)\n")
+            p = subprocess.run(
+                [sys.executable, "-m", "yappi", "-f", "ystat", "-o", output, script],
+                stdout=subprocess.PIPE
+            )
+            self.assertEqual(p.returncode, 0)
+            self.assertEqual(p.stdout.decode().strip(), script)
+            self.assertFalse(yappi.YFuncStats(output).empty())
 
     def test_yappi_overhead(self):
         LOOP_COUNT = 100000
