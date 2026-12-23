@@ -1258,9 +1258,9 @@ def get_func_stats(tag=None, ctx_id=None, filter=None, filter_callback=None):
     if not filter:
         filter = {}
 
-    if tag:
+    if tag is not None:
         filter['tag'] = tag
-    if ctx_id:
+    if ctx_id is not None:
         filter['ctx_id'] = ctx_id
 
     # multiple invocation pause/resume is allowed. This is needed because
