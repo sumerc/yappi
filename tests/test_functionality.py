@@ -351,6 +351,48 @@ class BasicUsage(utils.YappiUnitTestCase):
         self.assertEqual(fsrec.ncall, 9)
         self.assertEqual(fsrec.nactualcall, 2)
 
+    def test_get_func_stats_tag_zero(self):
+
+        def a():
+            pass
+
+        def b():
+            pass
+
+        tag = 0
+        yappi.set_tag_callback(lambda: tag)
+        yappi.start()
+        a()
+        tag = 1
+        b()
+        yappi.stop()
+
+        stats = yappi.get_func_stats(tag=0)
+        self.assertEqual(utils.find_stat_by_name(stats, "a").ncall, 1)
+        self.assertIsNone(utils.find_stat_by_name(stats, "b"))
+        self.assertIsNotNone(utils.find_stat_by_name(yappi.get_func_stats(), "b"))
+
+    def test_get_func_stats_ctx_id_zero(self):
+
+        def a():
+            pass
+
+        def b():
+            pass
+
+        ctx_id = 0
+        yappi.set_context_id_callback(lambda: ctx_id)
+        yappi.start()
+        a()
+        ctx_id = 1
+        b()
+        yappi.stop()
+
+        stats = yappi.get_func_stats(ctx_id=0)
+        self.assertEqual(utils.find_stat_by_name(stats, "a").ncall, 1)
+        self.assertIsNone(utils.find_stat_by_name(stats, "b"))
+        self.assertIsNotNone(utils.find_stat_by_name(yappi.get_func_stats(), "b"))
+
     def test_strip_dirs(self):
 
         def a():
