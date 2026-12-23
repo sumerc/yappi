@@ -1,6 +1,7 @@
 import os
 import re
 import sys
+import tempfile
 import time
 import threading
 import unittest
@@ -1279,6 +1280,83 @@ class StatSaveScenarios(utils.YappiUnitTestCase):
         self.assertEqual(len(fn_ids), len(set(fn_ids)), "duplicate fn= definitions found")
 
         os.remove(path)
+
+    def test_child_stat_tavg(self):
+        _timings = {"a_1": 10, "b_1": 50, "c_1": 2}
+        _yappi._set_test_timings(_timings)
+
+        def c():
+            pass
+
+        def a():
+            c()
+
+        def b():
+            c()
+
+        yappi.start()
+        a()
+        _timings["c_1"] = 20
+        b()
+        yappi.stop()
+
+        stats = yappi.get_func_stats()
+        fsa = utils.find_stat_by_name(stats, "a")
+        fsb = utils.find_stat_by_name(stats, "b")
+        fsc = utils.find_stat_by_name(stats, "c")
+        self.assertEqual(fsc.tavg, 11)
+        self.assertEqual(fsa.children[fsc].tavg, 2)
+        self.assertEqual(fsb.children[fsc].tavg, 20)
+
+    def test_child_stat_index_multiple_contexts(self):
+
+        def b():
+            pass
+
+        def a():
+            b()
+
+        ctx_id = 0
+        yappi.set_context_id_callback(lambda: ctx_id)
+        # the merged stat takes the index of one of the two contexts
+        for ctx_a, ctx_b in ((1, 2), (2, 1)):
+            with self.subTest(ctx_a=ctx_a):
+                yappi.clear_stats()
+                ctx_id = ctx_a
+                yappi.start()
+                a()
+                ctx_id = ctx_b
+                b()
+                yappi.stop()
+
+                stats = yappi.get_func_stats()
+                fsa = utils.find_stat_by_name(stats, "a")
+                fsb = utils.find_stat_by_name(stats, "b")
+                self.assertEqual(fsb.ncall, 2)
+                self.assertIsNotNone(fsa.children[fsb])
+                self.assertIs(stats[fsa.children[fsb].index], fsb)
+
+    def test_child_stat_index_after_load(self):
+
+        def b():
+            pass
+
+        def a():
+            b()
+
+        yappi.start()
+        b()
+        a()
+        yappi.stop()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "stats.ys")
+            yappi.get_func_stats().save(path)
+            stats = yappi.YFuncStats(path)
+        fsa = utils.find_stat_by_name(stats, "a")
+        fsb = utils.find_stat_by_name(stats, "b")
+        self.assertIsNotNone(fsa.children[fsb])
+        self.assertEqual(fsa.children[fsb].ncall, 1)
 
 
 class MultithreadedScenarios(utils.YappiUnitTestCase):

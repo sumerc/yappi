@@ -836,9 +836,12 @@ class YFuncStats(YStatsIndexable):
                     if rstat is None:
                         continue
 
-                    tavg = rstat.ttot / rstat.ncall
+                    # a function that ran in several contexts or tags has one
+                    # merged stat, the child has to carry the index of that one.
+                    rstat = self[rstat.full_name]
+                    tavg = child_tpl[3] / child_tpl[1]
                     cfstat = YChildFuncStat(
-                        child_tpl + (
+                        (rstat.index, ) + child_tpl[1:] + (
                             tavg,
                             rstat.builtin,
                             rstat.full_name,
@@ -908,11 +911,14 @@ class YFuncStats(YStatsIndexable):
 
         # fix children's index values
         for saved_stat in saved_stats:
+            children = YChildFuncStats()
             for saved_child_stat in saved_stat.children:
                 # we know for sure child's index is pointing to a valid stat in saved_stats
                 # so as saved_stat is already in sync. (in above loop), we can safely assume
                 # that we shall point to a valid stat in current_stats with the child's full_name
                 saved_child_stat.index = self[saved_child_stat.full_name].index
+                children.append(saved_child_stat)
+            saved_stat.children = children
 
         # merge stats
         for saved_stat in saved_stats:
