@@ -1690,6 +1690,8 @@ _pitenumstat(_hitem *item, void *arg)
     PyObject *ctx_name;
     _pit_children_info *pci;
     _ctxfuncenumarg *eargs;
+    unsigned long callcount;
+    long long tsubtotal;
 
     children = NULL;
     pt = (_pit *)item->val;
@@ -1709,24 +1711,20 @@ _pitenumstat(_hitem *item, void *arg)
     pci = pt->children;
     while(pci) {
         PyObject *stats_tuple;
-        // normalize tsubtotal. tsubtotal being negative is an expected situation.
-        if (pci->tsubtotal < 0) {
-            pci->tsubtotal = 0;
-        }
-        if (pci->callcount == 0)
-            pci->callcount = 1;
-        stats_tuple = Py_BuildValue("Ikkff", pci->index, pci->callcount,
+        // normalize copies, the counters of a running function must not change.
+        // tsubtotal being negative is an expected situation.
+        tsubtotal = pci->tsubtotal < 0 ? 0 : pci->tsubtotal;
+        callcount = pci->callcount == 0 ? 1 : pci->callcount;
+        stats_tuple = Py_BuildValue("Ikkff", pci->index, callcount,
                 pci->nonrecursive_callcount, _normt(pci->ttotal),
-                _normt(pci->tsubtotal));
+                _normt(tsubtotal));
         PyList_Append(children, stats_tuple);
         Py_DECREF(stats_tuple);
         pci = (_pit_children_info *)pci->next;
     }
     // normalize values
-    if (pt->tsubtotal < 0)
-        pt->tsubtotal = 0;
-    if (pt->callcount == 0)
-        pt->callcount = 1;
+    tsubtotal = pt->tsubtotal < 0 ? 0 : pt->tsubtotal;
+    callcount = pt->callcount == 0 ? 1 : pt->callcount;
 
     // normally _yapp_callback sets ctx->name if not set but there is a possibility
     // that we might end up here even it is not set. We also do not default it to 
@@ -1737,9 +1735,9 @@ _pitenumstat(_hitem *item, void *arg)
     }
 
     exc = PyObject_CallFunction(eargs->enum_args->enumfn, "((OOkkkIffIOkOkO))", 
-                        pt->name, pt->modname, pt->lineno, pt->callcount,
+                        pt->name, pt->modname, pt->lineno, callcount,
                         pt->nonrecursive_callcount, pt->builtin, 
-                        _normt(pt->ttotal), _normt(pt->tsubtotal),
+                        _normt(pt->ttotal), _normt(tsubtotal),
                         pt->index, children, eargs->ctx->id, ctx_name,
                         eargs->tag, pt->fn_descriptor);
 
