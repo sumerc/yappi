@@ -1269,14 +1269,14 @@ def get_func_stats(tag=None, ctx_id=None, filter=None, filter_callback=None):
     if ctx_id is not None:
         filter['ctx_id'] = ctx_id
 
-    # multiple invocation pause/resume is allowed. This is needed because
-    # not only get() is executed here.
+    # exclude the creation of the stats object from the profile. get() pauses
+    # on its own.
     _yappi._pause()
     try:
-        stats = YFuncStats().get(filter=filter, filter_callback=filter_callback)
+        stats = YFuncStats()
     finally:
         _yappi._resume()
-    return stats
+    return stats.get(filter=filter, filter_callback=filter_callback)
 
 
 def get_thread_stats():
