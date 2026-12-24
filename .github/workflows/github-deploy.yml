@@ -33,12 +33,11 @@ jobs:
       - name: Build and verify wheels
         uses: pypa/cibuildwheel@v4.4.0
         env:
-          CIBW_ARCHS: ${{ matrix.cibw_archs }}
           CIBW_TEST_COMMAND: python -c "import yappi; yappi.set_clock_type('cpu'); yappi.start(builtins=True); sum(range(1000)); yappi.stop(); stats=yappi.get_func_stats(); assert len(stats)>0; print('OK:', len(stats), 'functions profiled')"
 
       - uses: actions/upload-artifact@v5
         with:
-          name: dist-${{ matrix.os }}-${{ matrix.cibw_archs || 'default' }}
+          name: dist-${{ matrix.os }}-default
           path: ./wheelhouse/*.whl
 
   build_sdist:
@@ -76,3 +75,69 @@ jobs:
           verbose: true
           user: __token__
           password: ${{ secrets.pypi_password }}
+
+  post-release:
+    needs: upload_pypi
+    name: post-release (${{ matrix.target.os }}, ${{ matrix.target.arch }}${{ matrix.target.alpine && ', musl' || '' }}, Python ${{ matrix.python }})
+    permissions: {}
+    runs-on: ${{ matrix.target.os }}
+    container: ${{ matrix.target.alpine && format('python:{0}-alpine', matrix.python) || '' }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14', '3.15']
+        target:
+          - {os: ubuntu-latest, arch: x64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+          - {os: ubuntu-latest, arch: x64, alpine: true}
+          - {os: ubuntu-24.04-arm, arch: arm64, alpine: true}
+          - {os: macos-15-intel, arch: x64}
+          - {os: macos-15, arch: arm64}
+          - {os: windows-latest, arch: x64}
+          - {os: windows-latest, arch: x86}
+          - {os: windows-11-arm, arch: arm64}
+    steps:
+      - uses: actions/setup-python@v7
+        if: ${{ !matrix.target.alpine }}
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.target.arch }}
+
+      - name: Install the released wheel from PyPI and verify call counts
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import sys
+          import time
+          from importlib.metadata import version
+
+          release = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          # PyPI can take a moment to expose the uploaded files on the index.
+          for attempt in range(4):
+              result = subprocess.run([
+                  sys.executable, "-m", "pip", "--isolated", "install",
+                  "--index-url", "https://pypi.org/simple", "--no-cache-dir",
+                  "--only-binary=:all:", "--no-deps", "--force-reinstall",
+                  f"yappi=={release}",
+              ])
+              if result.returncode == 0:
+                  break
+              if attempt < 3:
+                  time.sleep(30)
+          result.check_returncode()
+
+          import yappi
+
+          assert version("yappi") == release
+
+          def workload():
+              yappi.get_func_stats()
+
+          yappi.start()
+          workload()
+          yappi.stop()
+          calls = [(s.ncall, s.nactualcall) for s in yappi.get_func_stats() if s.name == "workload"]
+          assert calls == [(1, 1)], calls
+          print(f"Verified yappi {release} on {sys.version}")
