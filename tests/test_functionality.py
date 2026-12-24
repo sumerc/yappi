@@ -221,6 +221,36 @@ class BasicUsage(utils.YappiUnitTestCase):
         '''
         self.assert_traces_almost_equal(r1, stats)
 
+    def test_restart_in_profiled_call(self):
+
+        def restart():
+            yappi.stop()
+            yappi.start()
+
+        def inner():
+            pass
+
+        def outer(func):
+            func()
+            inner()
+
+        for func in (yappi.get_func_stats, yappi.get_thread_stats, restart):
+            with self.subTest(func.__name__):
+                yappi.clear_stats()
+                _yappi._set_test_timings(
+                    {"outer_1": 5, "inner_1": 2, func.__name__ + "_1": 0}
+                )
+                yappi.start()
+                outer(func)
+                yappi.stop()
+
+                outer_stat = utils.find_stat_by_name(
+                    yappi.get_func_stats(), "outer"
+                )
+                self.assertEqual(1, outer_stat.nactualcall)
+                self.assertEqual(5, outer_stat.ttot)
+                self.assertEqual(3, outer_stat.tsub)
+
     def test_print_formatting(self):
 
         def a():
