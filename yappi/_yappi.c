@@ -891,7 +891,7 @@ static long long
 _ctx_tickcount(void) {
     long long now;
 
-    now = tickcount();
+    now = tickcount_event();
     current_ctx->last_seen = now;
     return now;
 }
@@ -1216,6 +1216,7 @@ _yapp_callback(PyObject *self, PyFrameObject *frame, int what,
     // update ctx stats
     if (prev_ctx != current_ctx) {
         current_ctx->sched_cnt++;
+        tickcount_mark_sync_needed();
     }
     prev_ctx = current_ctx;
     if (!current_ctx->name)
@@ -2251,6 +2252,8 @@ PyInit__yappi(void)
     test_timings = NULL;
 
     SUPPRESS_WARNING(_DebugPrintObjects);
+
+    timing_init();
 
     if (!_init_profiler()) {
         PyErr_SetString(YappiProfileError, "profiler cannot be initialized.");
