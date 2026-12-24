@@ -138,6 +138,6 @@ jobs:
           yappi.start()
           workload()
           yappi.stop()
-          calls = [s.ncall for s in yappi.get_func_stats() if s.name == "workload"]
-          assert calls == [1], calls
+          calls = [(s.ncall, s.nactualcall) for s in yappi.get_func_stats() if s.name == "workload"]
+          assert calls == [(1, 1)], calls
           print(f"Verified yappi {release} on {sys.version}")
