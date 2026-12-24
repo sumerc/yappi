@@ -1,6 +1,18 @@
 CHANGELOG
 =========
 
+1.7.8 (2026-12-24)
+
+- Add CPython 3.15 wheels and fix detection of suspended coroutines on Python 3.15 (#223)
+- Stop building wheels for Python 3.8
+- Speed up wall-clock profiling of concurrent coroutines by indexing suspended frames (#229)
+- Fix reference leaks involving function names, module names, thread IDs and code objects (#221, #226, #228)
+- Fix recursive call counts in pstat exports (#225)
+- Honor tag=0 and ctx_id=0 in get_func_stats() (#235)
+- Run profiled scripts in their own __main__ module so multiprocessing and saved profiles work (#236)
+- Fix child function averages and lookups across contexts and after loading saved profiles (#239)
+- Keep call counts and self time intact when reading stats while profiling (#241)
+
 1.7.7 (2026-05-22)
 
 - Fix reference leak in PyFrame_GetGenerator (#217)
