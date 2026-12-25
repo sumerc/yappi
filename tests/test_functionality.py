@@ -261,6 +261,28 @@ class BasicUsage(utils.YappiUnitTestCase):
             yappi.YappiError, ts.print_all, columns={1: ("tidd", 0)}
         )
 
+    def test_print_custom_column_order(self):
+        import io
+
+        def a():
+            pass
+
+        yappi.start()
+        a()
+        yappi.stop()
+
+        for stats, columns in (
+            (yappi.get_func_stats(), {0: ("tavg", 8), 1: ("ncall", 5)}),
+            (yappi.get_thread_stats(), {0: ("scnt", 4), 1: ("id", 5)}),
+        ):
+            out = io.StringIO()
+            stats.print_all(out=out, columns=columns)
+            header, row = [l for l in out.getvalue().splitlines() if l][-2:]
+            start = header.index(columns[1][0])
+            # the second column starts below its title
+            self.assertEqual(row[start - 2:start], "  ", out.getvalue())
+            self.assertTrue(row[start].isdigit(), out.getvalue())
+
     def test_get_clock(self):
         yappi.set_clock_type('cpu')
         self.assertEqual('cpu', yappi.get_clock_type())

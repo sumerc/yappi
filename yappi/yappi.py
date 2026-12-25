@@ -522,6 +522,7 @@ class YFuncStat(YStat):
                 out.write(" " * COLUMN_GAP)
             elif title == "tavg":
                 out.write(StatString(_fft(self.tavg, size)).rtrim(size))
+                out.write(" " * COLUMN_GAP)
         out.write(LINESEP)
 
 
@@ -594,6 +595,7 @@ class YThreadStat(YStat):
                 out.write(" " * COLUMN_GAP)
             elif title == "scnt":
                 out.write(StatString(self.sched_count).rtrim(size))
+                out.write(" " * COLUMN_GAP)
         out.write(LINESEP)
 
 
@@ -633,6 +635,7 @@ class YGreenletStat(YStat):
                 out.write(" " * COLUMN_GAP)
             elif title == "scnt":
                 out.write(StatString(self.sched_count).rtrim(size))
+                out.write(" " * COLUMN_GAP)
         out.write(LINESEP)
 
 
