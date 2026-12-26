@@ -941,6 +941,33 @@ class StatSaveScenarios(utils.YappiUnitTestCase):
         # Caller entries store the total first, including all nine recursive calls.
         self.assertEqual(callers[key][0], 9)
 
+    def test_pstats_adds_up_functions_with_the_same_stripped_name(self):
+        import pstats
+
+        def define(path):
+            namespace = {}
+            source = "def leaf(): pass\ndef run(): leaf()\n"
+            exec(compile(source, path, "exec"), namespace)
+            return namespace["run"]
+
+        first = define(os.path.join("a", "mod.py"))
+        second = define(os.path.join("b", "mod.py"))
+
+        def profiled():
+            first()
+            second()
+            second()
+
+        stats = utils.run_and_get_func_stats(profiled).strip_dirs()
+        exported = yappi.convert2pstats(stats).stats
+
+        cc, nc, _, _, callers = exported[("mod.py", 2, "run")]
+        self.assertEqual((cc, nc), (3, 3))
+        self.assertEqual([c[0] for c in callers.values()], [3])
+        _, nc, _, _, callers = exported[("mod.py", 1, "leaf")]
+        self.assertEqual(nc, 3)
+        self.assertEqual([c[0] for c in callers.values()], [3])
+
     def test_pstats_conversion(self):
 
         def pstat_id(fs):

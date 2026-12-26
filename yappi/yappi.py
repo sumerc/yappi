@@ -317,21 +317,23 @@ def convert2pstats(stats):
 
     _pdict = {}
 
-    # convert callees to callers
+    # convert callees to callers. After strip_dirs(), several functions can
+    # share a pstats id. They are added up, as pstats.Stats.strip_dirs() does.
     _callers = defaultdict(dict)
     for fs in stats:
         for ct in fs.children:
-            _callers[ct][pstat_id(fs)
-                         ] = (ct.ncall, ct.nactualcall, ct.tsub, ct.ttot)
+            cid = pstat_id(ct)
+            _callers[cid] = pstats.add_callers(
+                _callers[cid],
+                {pstat_id(fs): (ct.ncall, ct.nactualcall, ct.tsub, ct.ttot)}
+            )
 
     # pstats stores primitive calls first for functions, total calls first for callers.
     for fs in stats:
-        _pdict[pstat_id(fs)] = (
-            fs.nactualcall,
-            fs.ncall,
-            fs.tsub,
-            fs.ttot,
-            _callers[fs],
+        fid = pstat_id(fs)
+        _pdict[fid] = pstats.add_func_stats(
+            _pdict.get(fid, (0, 0, 0, 0, _callers[fid])),
+            (fs.nactualcall, fs.ncall, fs.tsub, fs.ttot, {}),
         )
 
     return pstats.Stats(_PStatHolder(_pdict))
