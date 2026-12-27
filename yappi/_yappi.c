@@ -185,6 +185,10 @@ static _ctx * _profile_thread(PyThreadState *ts);
 static void _pause_greenlet_ctx(_ctx *ctx);
 static void _resume_greenlet_ctx(_ctx *ctx);
 static int _pitenumdel(_hitem *item, void *arg);
+static PyObject* start(PyObject *self, PyObject *args);
+static PyObject* stop(PyObject *self, PyObject *args);
+static PyObject* _pause(PyObject *self, PyObject *args);
+static PyObject* _resume(PyObject *self, PyObject *args);
 
 // funcs
 
@@ -1176,6 +1180,20 @@ _del_ctx(_ctx * ctx)
     Py_CLEAR(ctx->name);
 }
 
+// stop() and _pause() return while the profiler is off, start() and _resume()
+// are called while it is off. Their events do not come in pairs.
+static int
+_is_profiled_cfunc(PyObject *arg)
+{
+    PyCFunction func;
+
+    if (!PyCFunction_Check(arg))
+        return 0;
+
+    func = PyCFunction_GET_FUNCTION(arg);
+    return func != stop && func != _pause && func != start && func != _resume;
+}
+
 static int
 _yapp_callback(PyObject *self, PyFrameObject *frame, int what,
                PyObject *arg)
@@ -1236,13 +1254,13 @@ _yapp_callback(PyObject *self, PyFrameObject *frame, int what,
         handle it. */
 
     case PyTrace_C_CALL:
-        if (PyCFunction_Check(arg))
+        if (_is_profiled_cfunc(arg))
             _call_enter(self, frame, arg, 1); // set ccall to true
         break;
 
     case PyTrace_C_RETURN:
     case PyTrace_C_EXCEPTION:
-        if (PyCFunction_Check(arg))
+        if (_is_profiled_cfunc(arg))
             _call_leave(self, frame, arg, 1);
         break;
     default:
