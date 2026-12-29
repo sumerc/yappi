@@ -2200,10 +2200,13 @@ _resume(PyObject *self, PyObject *args)
 static PyObject*
 _wait_for_callbacks(PyObject *self, PyObject *args)
 {
-    Py_BEGIN_ALLOW_THREADS
-    while (_callback_depth > 0)
-        ;
-    Py_END_ALLOW_THREADS
+    // _callback_depth is only modified with the GIL held, so only read it
+    // with the GIL held too, and release the GIL between checks to let the
+    // callbacks finish.
+    while (_callback_depth > 0) {
+        Py_BEGIN_ALLOW_THREADS
+        Py_END_ALLOW_THREADS
+    }
     Py_RETURN_NONE;
 }
 
