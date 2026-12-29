@@ -169,6 +169,41 @@ class BasicUsage(utils.YappiUnitTestCase):
             Exception, yappi.get_func_stats, filter={'ctx_id': "None"}
         )
 
+    def test_reusing_filter_with_explicit_tag(self):
+        tag = 1
+
+        def a():
+            pass
+
+        yappi.set_tag_callback(lambda: tag)
+        yappi.start()
+        a()
+        tag = 2
+        a()
+        yappi.stop()
+
+        filter_args = {"name": "a"}
+        self.assertEqual(yappi.get_func_stats(tag=1, filter=filter_args).pop().ncall, 1)
+        self.assertEqual(filter_args, {"name": "a"})
+        self.assertEqual(yappi.get_func_stats(filter=filter_args).pop().ncall, 2)
+
+    def test_reusing_filter_with_explicit_context(self):
+        def a():
+            pass
+
+        yappi.start()
+        a()
+        worker = threading.Thread(target=a)
+        worker.start()
+        worker.join()
+        yappi.stop()
+
+        filter_args = {"name": "a"}
+        ctx_id = next(stat.ctx_id for stat in yappi.get_func_stats(filter=filter_args))
+        self.assertEqual(yappi.get_func_stats(ctx_id=ctx_id, filter=filter_args).pop().ncall, 1)
+        self.assertEqual(filter_args, {"name": "a"})
+        self.assertEqual(yappi.get_func_stats(filter=filter_args).pop().ncall, 2)
+
     def test_filter_callback(self):
 
         def a():
