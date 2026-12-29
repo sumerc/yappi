@@ -1264,8 +1264,8 @@ def get_func_stats(tag=None, ctx_id=None, filter=None, filter_callback=None):
     maybe, but simply that is not worth the effort for an extra filter() call. Maybe
     in the future.
     """
-    if not filter:
-        filter = {}
+    # Explicit selectors should not modify a caller-owned filter dictionary.
+    filter = filter.copy() if filter else {}
 
     if tag is not None:
         filter['tag'] = tag
