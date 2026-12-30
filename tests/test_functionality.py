@@ -1959,6 +1959,133 @@ class MultithreadedScenarios(utils.YappiUnitTestCase):
         clearer.join(timeout=2)
         yappi.stop()
 
+    def _call_during_clear_stats_wait(self, during):
+        # Block a tag callback in a worker thread, let another thread call
+        # clear_stats(), which pauses the profiler and waits for that callback
+        # without the GIL, and call `during` meanwhile. Returns how many tag
+        # callbacks ran while yappi.is_running() was False (the profiler hook
+        # must not fire while it is stopped or paused), and whether the
+        # profiler runs after clear_stats() returned.
+        entered = threading.Event()
+        release = threading.Event()
+        cleared = threading.Event()
+        stop = threading.Event()
+        state = {'blocked': False, 'stopped_calls': 0}
+
+        def _tag_cbk():
+            if not yappi.is_running():
+                state['stopped_calls'] += 1
+            elif threading.current_thread() is worker and not state['blocked']:
+                state['blocked'] = True
+                entered.set()
+                release.wait(5)  # releases the GIL
+            return 1
+
+        def _worker():
+            def a():
+                pass
+            while not stop.is_set():
+                a()
+
+        def _clearer():
+            yappi.clear_stats()
+            cleared.set()
+
+        worker = threading.Thread(target=_worker)
+        clearer = threading.Thread(target=_clearer)
+        yappi.set_tag_callback(_tag_cbk)
+        yappi.start()
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            clearer.start()
+            deadline = time.time() + 5
+            while yappi.is_running() and time.time() < deadline:
+                time.sleep(0.001)
+            self.assertFalse(yappi.is_running())
+            self.assertFalse(cleared.is_set())
+
+            during()
+
+            # clear_stats() still waits for the blocked callback, and nothing
+            # restarted the profiler behind its back.
+            self.assertFalse(cleared.is_set())
+            self.assertFalse(yappi.is_running())
+        finally:
+            release.set()
+            if clearer.ident is not None:
+                clearer.join(5)
+            stop.set()
+            worker.join(5)
+        self.assertTrue(cleared.is_set())
+        running = yappi.is_running()
+        yappi.stop()
+        return state['stopped_calls'], running
+
+    def test_clear_stats_overlapping_pause(self):
+        # The _resume() of get_thread_stats() must not restart the profiler
+        # while clear_stats() in another thread is still paused (issue #247).
+        stopped_calls, running = self._call_during_clear_stats_wait(
+            yappi.get_thread_stats
+        )
+        self.assertEqual(stopped_calls, 0)
+        self.assertTrue(running)
+
+    def test_clear_stats_thread_start_during_pause(self):
+        # A thread started while clear_stats() is paused must not install the
+        # profiler hook (in every thread, on Python >= 3.12).
+        def _start_thread():
+            t = threading.Thread(target=lambda: None)
+            t.start()
+            t.join()
+
+        stopped_calls, running = self._call_during_clear_stats_wait(
+            _start_thread
+        )
+        self.assertEqual(stopped_calls, 0)
+        self.assertTrue(running)
+
+    def test_clear_stats_stop_start_during_pause(self):
+        # start() while clear_stats() is paused is deferred to its _resume().
+        stopped_calls, running = self._call_during_clear_stats_wait(
+            lambda: (yappi.stop(), yappi.start())
+        )
+        self.assertEqual(stopped_calls, 0)
+        self.assertTrue(running)
+
+        # stop() while clear_stats() is paused is not undone by its _resume().
+        stopped_calls, running = self._call_during_clear_stats_wait(
+            yappi.stop
+        )
+        self.assertEqual(stopped_calls, 0)
+        self.assertFalse(running)
+
+    def test_stop_start_inside_get_func_stats(self):
+        def a():
+            pass
+
+        def _stop(stat):
+            yappi.stop()
+            return True
+
+        def _restart(stat):
+            yappi.stop()
+            yappi.start()
+            # deferred to the _resume() of get_func_stats()
+            self.assertFalse(yappi.is_running())
+            return True
+
+        yappi.start()
+        a()
+        yappi.get_func_stats(filter_callback=_stop)
+        self.assertFalse(yappi.is_running())
+
+        yappi.start()
+        a()
+        yappi.get_func_stats(filter_callback=_restart)
+        self.assertTrue(yappi.is_running())
+        yappi.stop()
+
     def test_issue19_context_id_refleak(self):
         import ctypes
 
