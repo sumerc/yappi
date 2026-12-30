@@ -154,7 +154,8 @@ static unsigned int ycurfuncindex; // used for providing unique index for functi
 static long long ycurthreadindex = 0;
 static int yapphavestats;   // start() called at least once or stats cleared?
 static int yapprunning;
-static int paused;
+static int paused;      // _pause() stopped the profiler, the last _resume() restarts it
+static int pause_depth; // number of _pause() calls not yet matched by _resume()
 static volatile int _callback_depth = 0;
 static time_t yappstarttime;
 static long long yappstarttick;
@@ -1383,7 +1384,12 @@ _profile_thread(PyThreadState *ts)
     } else {
         ctx = (_ctx *)it->val;
     }
-    _eval_setprofile(ts);
+    // On Python >= 3.12 this installs the hook in every thread. Never do that
+    // while the profiler is stopped or paused, e.g. when a thread starts while
+    // clear_stats() waits for callbacks: profiling would run again behind the
+    // pause's back.
+    if (yapprunning)
+        _eval_setprofile(ts);
     ctx->id = ctx_id;
     ctx->tid = ts->thread_id;
     ctx->ts_ptr = ts;
@@ -1480,6 +1486,11 @@ profile_event(PyObject *self, PyObject *args)
         return NULL;
     }
 
+    // a thread that started while the profiler was stopped or paused. It is
+    // profiled when the profiler (re)starts, see _start().
+    if (!yapprunning)
+        Py_RETURN_NONE;
+
     _ensure_thread_profiled(PyThreadState_GET());
 
     ev = PyStr_AS_CSTRING(event);
@@ -1528,6 +1539,10 @@ _start(void)
         return 0;
     }
 
+    // set before installing the hook: _profile_thread() only installs it
+    // while the profiler is running.
+    yapprunning = 1;
+
     if (flags.multicontext) {
         _enum_threads(&_bootstrap_thread);
     } else {
@@ -1535,7 +1550,6 @@ _start(void)
         initial_ctx = _thread2ctx(PyThreadState_GET());
     }
 
-    yapprunning = 1;
     yapphavestats = 1;
     time (&yappstarttime);
     yappstarttick = tickcount();
@@ -1821,11 +1835,20 @@ _ctxfuncenumstat(_hitem *item, void *arg)
 static PyObject*
 start(PyObject *self, PyObject *args)
 {
-    if (yapprunning)
+    // already running, or paused and restarted by the last _resume()
+    if (yapprunning || paused)
         Py_RETURN_NONE;
 
     if (!PyArg_ParseTuple(args, "ii", &flags.builtins, &flags.multicontext))
         return NULL;
+
+    // inside a _pause()/_resume() pair (e.g. clear_stats() in another
+    // thread): starting now would profile while the pause holder assumes the
+    // profiler is off. The last _resume() starts it.
+    if (pause_depth > 0) {
+        paused = 1;
+        Py_RETURN_NONE;
+    }
 
     if (!_start())
         // error
@@ -1837,6 +1860,8 @@ start(PyObject *self, PyObject *args)
 static PyObject*
 stop(PyObject *self, PyObject *args)
 {
+    // stopped while paused: the last _resume() must not restart it.
+    paused = 0;
     _stop();
     Py_RETURN_NONE;
 }
@@ -2172,10 +2197,14 @@ get_start_flags(PyObject *self, PyObject *args)
     return result;
 }
 
+// _pause()/_resume() pairs can overlap, e.g. get_func_stats() in one thread
+// while clear_stats() in another one waits for callbacks without the GIL. Only
+// the outermost pair stops and restarts the profiler: an inner _resume() must
+// not restart it while an outer caller still relies on it being off.
 static PyObject*
 _pause(PyObject *self, PyObject *args)
 {
-    if (yapprunning) {
+    if (pause_depth++ == 0 && yapprunning) {
         paused = 1;
         _stop();
     }
@@ -2186,7 +2215,10 @@ _pause(PyObject *self, PyObject *args)
 static PyObject*
 _resume(PyObject *self, PyObject *args)
 {
-    if (paused)
+    if (pause_depth == 0)
+        Py_RETURN_NONE; // unbalanced call
+
+    if (--pause_depth == 0 && paused)
     {
         paused = 0;
         if (!_start())
@@ -2267,6 +2299,7 @@ PyInit__yappi(void)
     yapphavestats = 0;
     yapprunning = 0;
     paused = 0;
+    pause_depth = 0;
     flags.builtins = 0;
     flags.multicontext = 0;
     test_timings = NULL;

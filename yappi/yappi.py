@@ -823,8 +823,8 @@ class YFuncStats(YStatsIndexable):
 
     def get(self, filter={}, filter_callback=None):
         _yappi._pause()
-        self.clear()
         try:
+            self.clear()
             self._filter_callback = filter_callback
             _yappi.enum_func_stats(self._enumerator, filter)
             self._filter_callback = None
@@ -1135,8 +1135,8 @@ class _YContextStats(YStats):
             )
 
         _yappi._pause()
-        self.clear()
         try:
+            self.clear()
             _yappi.enum_context_stats(self._enumerator)
             result = super().get()
         finally:
@@ -1343,8 +1343,8 @@ def clear_stats():
     Clears all of the profile results.
     """
     _yappi._pause()
-    _yappi._wait_for_callbacks()
     try:
+        _yappi._wait_for_callbacks()
         _yappi.clear_stats()
     finally:
         _yappi._resume()
