@@ -51,6 +51,18 @@ OR from the source directly.
 $ pip install git+https://github.com/sumerc/yappi#egg=yappi
 ```
 
+### Shorten paths in command-line profiles
+
+When profiling a script inside a deep build or project directory, use
+`--strip-prefix` to make absolute source paths below that directory relative
+in the report. Paths outside the directory remain unchanged.
+
+```sh
+yappi --strip-prefix /path/to/project -f callgrind -o profile.callgrind /path/to/project/main.py
+```
+
+This changes the reported source paths, not which code is profiled.
+
 ## Examples
 
 ### A simple example:
