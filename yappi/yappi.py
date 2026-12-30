@@ -821,6 +821,30 @@ class YFuncStats(YStatsIndexable):
             stat.children.strip_dirs()
         return self
 
+    def _strip_prefix(self, prefix):
+        prefix = os.path.abspath(prefix)
+
+        def trim(stat):
+            if stat.builtin or not os.path.isabs(stat.module):
+                return
+            try:
+                common = os.path.commonpath((prefix, stat.module))
+                if os.path.normcase(common) != os.path.normcase(prefix):
+                    return
+            except ValueError:
+                # Different drives on Windows cannot share a path prefix.
+                return
+            stat.module = os.path.relpath(stat.module, prefix)
+            stat.full_name = _func_fullname(
+                stat.builtin, stat.module, stat.lineno, stat.name
+            )
+
+        for stat in self:
+            trim(stat)
+            for child in stat.children:
+                trim(child)
+        return self
+
     def get(self, filter={}, filter_callback=None):
         _yappi._pause()
         self.clear()
@@ -1512,6 +1536,11 @@ def main():
         default=False,
         help="Profiles only the thread that calls start(). [default: False]"
     )
+    parser.add_option(
+        "--strip-prefix",
+        metavar="directory",
+        help="Make profile paths inside directory relative to it."
+    )
     if not sys.argv[1:]:
         parser.print_usage()
         sys.exit(2)
@@ -1534,12 +1563,14 @@ def main():
             )
         finally:
             stop()
+            stats = get_func_stats()
+            if options.strip_prefix:
+                stats._strip_prefix(options.strip_prefix)
             if options.output_file:
-                stats = get_func_stats()
                 stats.save(options.output_file, options.output_format)
             else:
                 # we will currently use default params for these
-                get_func_stats().print_all()
+                stats.print_all()
                 get_thread_stats().print_all()
     else:
         parser.print_usage()

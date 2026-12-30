@@ -491,6 +491,55 @@ class BasicUsage(utils.YappiUnitTestCase):
         fsa = utils.find_stat_by_name(stats, "a")
         self.assertEqual(fsa.module, os.path.basename(fsa.module))
 
+    def test_cli_strip_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "project")
+            sibling = os.path.join(tmp, "project-other")
+            os.mkdir(root)
+            os.mkdir(sibling)
+            main = os.path.join(root, "main.py")
+            child = os.path.join(sibling, "child.py")
+            with open(child, "w") as f:
+                f.write("def child(): pass\n")
+            with open(main, "w") as f:
+                f.write("import runpy\n"
+                        f"child = runpy.run_path({child!r})['child']\n"
+                        "def parent(): child()\n"
+                        "parent()\n")
+            report = os.path.join(tmp, "stats.callgrind")
+            result = subprocess.run(
+                [sys.executable, "-m", "yappi", "--strip-prefix", root,
+                 "-o", report, "-f", "callgrind", main],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(report) as f:
+                text = f.read()
+            self.assertIn(" main.py:", text)
+            definitions = "\n".join(line for line in text.splitlines()
+                                    if line.startswith(("fl=", "fn=")))
+            self.assertNotIn(root + os.sep, definitions)
+            self.assertIn(child, definitions)
+
+            for fmt in ("pstat", "ystat"):
+                with self.subTest(fmt=fmt):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "yappi", "--strip-prefix", root,
+                         "-o", report, "-f", fmt, main],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if fmt == "pstat":
+                        import pstats
+                        stats = pstats.Stats(report).stats
+                        paths = {key[0] for key in stats}
+                    else:
+                        stats = yappi.YFuncStats(report)
+                        paths = {stat.module for stat in stats}
+                    self.assertIn("main.py", paths)
+                    self.assertIn(child, paths)
+                    self.assertNotIn(main, paths)
+
     @unittest.skipIf(os.name == "nt", "do not run on Windows")
     def test_run_as_script(self):
         import re
